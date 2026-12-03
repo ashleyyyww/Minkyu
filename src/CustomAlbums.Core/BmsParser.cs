@@ -11,6 +11,9 @@ namespace CustomAlbums.Core
     public static class BmsParser
     {
         public static BmsChart Parse(byte[] bytes, int difficulty = 0, string entryName = "chart.bms", int maxEvents = 1000000)
+            => Parse(bytes, difficulty, entryName, maxEvents, true);
+
+        internal static BmsChart Parse(byte[] bytes, int difficulty, string entryName, int maxEvents, bool keepRawBytes)
         {
             if (bytes == null)
                 throw new ArgumentNullException(nameof(bytes));
@@ -59,9 +62,10 @@ namespace CustomAlbums.Core
                         var slots = data.Length / 2;
                         for (var slot = 0; slot < slots; slot++)
                         {
-                            var value = data.Substring(slot * 2, 2).ToUpperInvariant();
-                            if (value == "00")
+                            var offset = slot * 2;
+                            if (data[offset] == '0' && data[offset + 1] == '0')
                                 continue;
+                            var value = data.Substring(offset, 2).ToUpperInvariant();
                             if (events.Count == maxEvents)
                                 throw new InvalidDataException(entryName + ": too many BMS events.");
                             events.Add(new BmsEvent { Measure = measure, Channel = channel, Value = value, Slot = slot, SlotsInMeasure = slots, SourceLine = lineNumber, Sequence = events.Count });
@@ -72,19 +76,19 @@ namespace CustomAlbums.Core
                         var split = 0;
                         while (split < line.Length && !char.IsWhiteSpace(line[split]))
                             split++;
+                        var key = line.Substring(0, split).ToUpperInvariant();
+                        if (key == "RANDOM" || key == "IF" || key == "ELSE" || key == "ELSEIF" || key == "ENDIF" || key == "ENDRANDOM")
+                            throw new InvalidDataException(entryName + ": conditional/random BMS directives are unsupported.");
                         if (split == line.Length)
                         {
                             warnings.Add("Ignored directive without value at line " + lineNumber + ".");
                             continue;
                         }
 
-                        var key = line.Substring(0, split).ToUpperInvariant();
                         var value = line.Substring(split).Trim();
                         if (key == "BPM" && headers.ContainsKey(key))
                             throw new InvalidDataException(entryName + ": duplicate base BPM header.");
                         headers[key] = value;
-                        if (key == "RANDOM" || key == "IF" || key == "ELSE" || key == "ENDIF")
-                            throw new InvalidDataException(entryName + ": conditional/random BMS directives are unsupported.");
                     }
                 }
             }
@@ -107,9 +111,10 @@ namespace CustomAlbums.Core
             decimal position = 0, seconds = 0, bpm = baseBpm;
             foreach (var ev in ordered)
             {
-                seconds += Advance(position, ev.Position, bpm, multipliers);
+                var eventPosition = ev.Position;
+                seconds += Advance(position, eventPosition, bpm, multipliers);
                 ev.Seconds = seconds;
-                position = ev.Position;
+                position = eventPosition;
                 if (ev.Channel == "03")
                 {
                     if (!int.TryParse(ev.Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var direct) || direct <= 0)
@@ -134,7 +139,7 @@ namespace CustomAlbums.Core
                     MeasureMultipliers = Collections.ReadOnly(multipliers),
                     Events = ordered.AsReadOnly(),
                     Warnings = warnings.AsReadOnly(),
-                    RawBytes = (byte[])bytes.Clone(),
+                    RawBytes = keepRawBytes ? (byte[])bytes.Clone() : Array.Empty<byte>(),
                     Md5 = Hex(md5.ComputeHash(bytes))
                 };
         }

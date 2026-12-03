@@ -24,18 +24,27 @@ internal static class ScoreboardCharacters
 
     internal static Sprite Portrait(bool character, int index)
     {
+        var item = character ? index : index + 1;
+        if (item < 0 || item >= (character ? 40 : 24)) return null;
         if (sprites.TryGetValue((character, index), out var sprite) && sprite != null) return sprite;
         if (spritesheet == null)
         {
             using var stream = typeof(ScoreboardCharacters).Assembly.GetManifestResourceStream("Minkyu.ScoreboardCharacters.png");
             using var bytes = new MemoryStream();
             stream.CopyTo(bytes);
-            spritesheet = new Texture2D(2, 2, TextureFormat.RGBA32, false);
-            if (!ImageConversion.LoadImage(spritesheet, bytes.ToArray())) throw new InvalidDataException("Scoreboard sprites unavailable");
-            spritesheet.hideFlags = HideFlags.DontUnloadUnusedAsset;
+            var texture = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            try
+            {
+                if (!ImageConversion.LoadImage(texture, bytes.ToArray())) throw new InvalidDataException("Scoreboard sprites unavailable");
+                texture.hideFlags = HideFlags.DontUnloadUnusedAsset;
+                spritesheet = texture;
+            }
+            catch
+            {
+                UnityEngine.Object.Destroy(texture);
+                throw;
+            }
         }
-        var item = character ? index : index + 1;
-        if (item < 0 || item >= (character ? 40 : 24)) return null;
         var row = item / (character ? 5 : 3);
         var column = character ? item % 5 : 5 + item % 3;
         var size = spritesheet.width / 8;
@@ -69,11 +78,12 @@ internal static class ScoreboardCharacters
         if (uid != null && panel.m_Ranks.ContainsKey(uid))
         {
             var array = JArray.Parse(panel.m_Ranks[uid].ToString());
-            rows.AddRange(array.Select(ScoreboardEntry.Parse));
-            RankPreview.Cache.Store(uid, array.Select(r => (r?["play"] ?? r?["detail"])?["score"])
-                .Where(v => v != null && int.TryParse(v.ToString(), out _)).Select(v => int.Parse(v.ToString())));
+            if (Mod.On("Characters.Enabled")) rows.AddRange(array.Select(ScoreboardEntry.Parse));
+            RankPreview.Cache.Store(uid, array.OfType<JObject>()
+                .Select(r => (r["play"] as JObject ?? r["detail"] as JObject)?["score"])
+                .Select(v => int.TryParse(v?.ToString(), out var points) ? points : -1));
         }
-        var self = uid != null && panel.m_SelfRank.ContainsKey(uid) ? ScoreboardEntry.Parse(JObject.Parse(panel.m_SelfRank[uid].ToString())) : null;
+        var self = Mod.On("Characters.Enabled") && Mod.On("Characters.Self") && uid != null && panel.m_SelfRank.ContainsKey(uid) ? ScoreboardEntry.Parse(JObject.Parse(panel.m_SelfRank[uid].ToString())) : null;
         if (panel.server != null) Fill(panel, panel.server, Mod.On("Characters.Self") ? self : null);
         if (panel.m_RankPool == null) return;
         var pool = panel.m_RankPool.gameObjects;
@@ -138,6 +148,7 @@ internal static class ScoreboardCharacters
     private static void Equip(PnlRank panel, ScoreboardEntry data, CharacterInfo role, ElfinInfo elfin)
     {
         if (!Mod.On("Characters.Enabled") || !Mod.On("Characters.Equip") || role == null) return;
+        if (data.Elfin >= 0 && elfin == null) return;
         if (!IAPHelper.CheckRoleIsUnlocked(role) || elfin != null && !GlobalDataBase.dbLevelConfig.IsDataUnlock(data.Elfin, "elfin")) return;
         GlobalDataBase.dbLevelConfig.curLevelConfigState = CurLevelConfigState.Default;
         DataHelper.selectedRoleIndex = data.Character;
@@ -163,4 +174,29 @@ internal static class RankingPatch
 internal static class RankingLoadoutPatch
 {
     private static void Postfix(PnlRank __instance) => Mod.Guard(() => ScoreboardLoadout.Refresh(__instance));
+}
+
+[HarmonyPatch(typeof(PnlPreparation))]
+internal static class PreparationDicePatch
+{
+    private static IEnumerable<System.Reflection.MethodBase> TargetMethods()
+    {
+        yield return AccessTools.DeclaredMethod(typeof(PnlPreparation), nameof(PnlPreparation.OnEnable));
+        yield return AccessTools.DeclaredMethod(typeof(PnlPreparation), nameof(PnlPreparation.RefreshUi));
+    }
+
+    private static void Postfix(PnlPreparation __instance) => Mod.Guard(() => ScoreboardLoadout.HidePreparationControls(__instance));
+}
+
+[HarmonyPatch(typeof(PnlRank))]
+internal static class RankingDiceVisibilityPatch
+{
+    private static IEnumerable<System.Reflection.MethodBase> TargetMethods()
+    {
+        yield return AccessTools.DeclaredMethod(typeof(PnlRank), nameof(PnlRank.RefreshRandomLevelConfigUI));
+        yield return AccessTools.DeclaredMethod(typeof(PnlRank), nameof(PnlRank.PreparationRoleConfigUIRefresh));
+    }
+
+    private static void Postfix(PnlRank __instance) => Mod.Guard(() =>
+        ScoreboardLoadout.HidePreparationControls(__instance.GetComponentInParent<PnlPreparation>()));
 }

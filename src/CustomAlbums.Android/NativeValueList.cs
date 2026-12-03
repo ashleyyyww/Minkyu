@@ -7,7 +7,8 @@ internal static class NativeValueList
 {
     internal static unsafe void AddChecked(Il2CppSystem.Collections.Generic.List<MusicData> list, MusicData value)
     {
-        // List<MusicData>.Add corrupts the struct here; IList copies it correctly.
+        // Generic List<MusicData>.Add corrupts the unboxed struct on this interop build.
+        // IList performs the native copy; verify its bytes before gameplay uses it.
         var index = list.System_Collections_IList_Add(value);
         var copy = list[index];
         uint alignment = 0;

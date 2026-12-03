@@ -22,6 +22,52 @@ internal static class SelectiveEffects
     private static readonly Dictionary<int, (Transform Transform, Vector3 Original, Vector3 Applied)> scales = new();
     private static readonly Dictionary<int, (GameObject Object, bool Active)> objects = new();
     private static readonly Dictionary<int, (Il2CppSpine.Unity.SkeletonAnimation Animation, float Alpha)> enemyAlpha = new();
+    private static bool snapshotHooked;
+    private static bool enabled, all, judgement, perfect, great, pass, girlHit, hold, music, heart, boss, dust, hurt, elfin, stars, truePerfect;
+    private static bool fever, feverBackground, feverStars, feverTransition, hit, hitAnimation;
+    private static bool health, score, progress, pause, combo, background, floorOnly, hitPoints, girl, hideElfin;
+    private static int judgementSize;
+
+    private static void Snapshot()
+    {
+        if (Mod.Settings == null) return;
+        enabled = Mod.On("Effects.Enabled");
+        all = Mod.On("Effects.All");
+        judgement = Mod.On("Effects.Judgement");
+        perfect = Mod.On("Effects.Perfect");
+        great = Mod.On("Effects.Great");
+        pass = Mod.On("Effects.Pass");
+        girlHit = Mod.On("Effects.GirlHit");
+        hold = Mod.On("Effects.Hold");
+        music = Mod.On("Effects.Music");
+        heart = Mod.On("Effects.Heart");
+        boss = Mod.On("Effects.Boss");
+        dust = Mod.On("Effects.Dust");
+        hurt = Mod.On("Effects.Hurt");
+        elfin = Mod.On("Effects.Elfin");
+        stars = Mod.On("Effects.Stars");
+        truePerfect = Mod.On("Effects.TruePerfect");
+        fever = Mod.On("Effects.Fever");
+        feverBackground = Mod.On("Effects.FeverBackground");
+        feverStars = Mod.On("Effects.FeverStars");
+        feverTransition = Mod.On("Effects.FeverTransition");
+        hit = Mod.On("Effects.Hit");
+        hitAnimation = Mod.On("Effects.HitAnimation");
+        health = Mod.On("Effects.Health");
+        score = Mod.On("Effects.Score");
+        progress = Mod.On("Effects.Progress");
+        pause = Mod.On("Effects.Pause");
+        combo = Mod.On("Effects.Combo");
+        background = Mod.On("Effects.Background");
+        floorOnly = Mod.On("Effects.FloorOnly");
+        hitPoints = Mod.On("Effects.HitPoints");
+        girl = Mod.On("Effects.Girl");
+        hideElfin = Mod.On("Effects.HideElfin");
+        judgementSize = Mod.Settings.Get<int>("Effects.JudgementSize");
+        if (snapshotHooked) return;
+        snapshotHooked = true;
+        Mod.Settings.Changed += () => { if (InBattle) Snapshot(); };
+    }
 
     internal static void HideVisuals(GameObject root)
     {
@@ -81,35 +127,54 @@ internal static class SelectiveEffects
         scales.Clear();
         enemyAlpha.Clear();
     }
-    internal static bool Enabled => InBattle && Mod.On("Effects.Enabled");
-    internal static bool Hide(string key) => Enabled && (Mod.On("Effects.All") || Mod.On("Effects." + key));
+    internal static bool Enabled => InBattle && enabled;
+    internal static bool HasHiddenVisuals => renderers.Count != 0 || graphics.Count != 0;
+    internal static bool HasHiddenEnemies => HasHiddenVisuals || enemyAlpha.Count != 0;
+    internal static bool Hide(string key) => Enabled && (all || key == "Hit" && hit);
+
+    internal static bool Wants(string name) => name switch
+    {
+        "Fever" => fever, "FeverBackground" => feverBackground, "FeverStars" => feverStars, "FeverTransition" => feverTransition,
+        "TruePerfect" => truePerfect, "All" => all, "HitAnimation" => hitAnimation, "Hit" => hit, "HitPoints" => hitPoints,
+        _ => false
+    };
+
+    internal static bool Toggled(string name) => enabled && name switch
+    {
+        "HitPoints" => hitPoints,
+        _ => false
+    };
     internal static void EffectCreated(Effect effect, GameObject instance)
     {
         if (!Enabled || instance == null) return;
+        if (all) { HideVisuals(instance); return; }
         var uid = effect?.uid ?? instance.name;
-        var judgement = uid.Contains("Perfect", StringComparison.OrdinalIgnoreCase) || uid.Contains("Great", StringComparison.OrdinalIgnoreCase) || uid.Contains("Pass", StringComparison.OrdinalIgnoreCase);
-        var hide = Mod.On("Effects.All")
-            || judgement && Mod.On("Effects.Judgement")
-            || Mod.On("Effects.Perfect") && uid.Contains("Perfect", StringComparison.OrdinalIgnoreCase)
-            || Mod.On("Effects.Great") && uid.Contains("Great", StringComparison.OrdinalIgnoreCase)
-            || Mod.On("Effects.Pass") && uid.Contains("Pass", StringComparison.OrdinalIgnoreCase)
-            || Mod.On("Effects.GirlHit") && uid.Contains("girl_fx_atk", StringComparison.OrdinalIgnoreCase)
-            || Mod.On("Effects.Hold") && uid.Contains("press_top_fx", StringComparison.OrdinalIgnoreCase)
-            || Mod.On("Effects.Music") && (uid.Contains("fx_score", StringComparison.Ordinal) || uid.Contains("TxtScoreGet", StringComparison.Ordinal))
-            || Mod.On("Effects.Heart") && (uid.Contains("fx_hp", StringComparison.Ordinal) || uid.Contains("TxtHpGet", StringComparison.Ordinal))
-            || Mod.On("Effects.Boss") && uid.Contains("boss", StringComparison.OrdinalIgnoreCase)
-            || Mod.On("Effects.Dust") && uid.Contains("dust_fx", StringComparison.OrdinalIgnoreCase)
-            || Mod.On("Effects.Hurt") && uid.Contains("TxtHurt", StringComparison.OrdinalIgnoreCase)
-            || Mod.On("Effects.Elfin") && uid.Contains("elfin", StringComparison.OrdinalIgnoreCase);
+        var isPerfect = uid.Contains("Perfect", StringComparison.OrdinalIgnoreCase);
+        var isGreat = uid.Contains("Great", StringComparison.OrdinalIgnoreCase);
+        var isPass = uid.Contains("Pass", StringComparison.OrdinalIgnoreCase);
+        var isJudgement = isPerfect || isGreat || isPass;
+        var isGirlFx = uid.Contains("girl_fx_atk", StringComparison.OrdinalIgnoreCase);
+        var hide = isJudgement && judgement
+            || perfect && isPerfect
+            || great && isGreat
+            || pass && isPass
+            || girlHit && isGirlFx
+            || hold && uid.Contains("press_top_fx", StringComparison.OrdinalIgnoreCase)
+            || music && (uid.Contains("fx_score", StringComparison.Ordinal) || uid.Contains("TxtScoreGet", StringComparison.Ordinal))
+            || heart && (uid.Contains("fx_hp", StringComparison.Ordinal) || uid.Contains("TxtHpGet", StringComparison.Ordinal))
+            || boss && uid.Contains("boss", StringComparison.OrdinalIgnoreCase)
+            || dust && uid.Contains("dust_fx", StringComparison.OrdinalIgnoreCase)
+            || hurt && uid.Contains("TxtHurt", StringComparison.OrdinalIgnoreCase)
+            || elfin && uid.Contains("elfin", StringComparison.OrdinalIgnoreCase);
         if (hide) { HideVisuals(instance); return; }
-        if (Mod.On("Effects.Stars") && uid.Contains("girl_fx_atk", StringComparison.OrdinalIgnoreCase))
+        if (stars && isGirlFx)
         {
-            var stars = instance.transform.Find("fx_star");
-            if (stars != null) HideVisuals(stars.gameObject);
+            var starRoot = instance.transform.Find("fx_star");
+            if (starRoot != null) HideVisuals(starRoot.gameObject);
         }
-        if (judgement)
+        if (isJudgement && (judgementSize != 100 || scales.Count != 0))
         {
-            var scale = Mod.Settings.Get<int>("Effects.JudgementSize") / 100f;
+            var scale = judgementSize / 100f;
             var transform = instance.transform;
             var id = transform.GetInstanceID();
             var original = transform.localScale;
@@ -124,22 +189,23 @@ internal static class SelectiveEffects
     {
         End();
         InBattle = true;
+        Snapshot();
         if (!Enabled) return;
         var comp = panel.CurrentBattleUIComp;
         if (comp != null)
         {
-            if (Mod.On("Effects.Health") || Mod.On("Effects.Score"))
+            if (health || score)
             {
                 var before = panel.GetComponentsInChildren<RectTransform>(true)
                     .Select(t => (Object: t.gameObject, Active: t.gameObject.activeSelf)).ToArray();
-                if (Mod.On("Effects.Health")) comp.HideHpAndFeverStateUI();
-                if (Mod.On("Effects.Score")) comp.HideScoreValueUI();
+                if (health) comp.HideHpAndFeverStateUI();
+                if (score) comp.HideScoreValueUI();
                 foreach (var state in before)
                     if (state.Object != null && state.Object.activeSelf != state.Active)
                         objects.TryAdd(state.Object.GetInstanceID(), state);
             }
-            if (Mod.On("Effects.Progress") && comp.sldProgress != null) HideUi(comp.sldProgress.gameObject);
-            if (Mod.On("Effects.Pause"))
+            if (progress && comp.sldProgress != null) HideUi(comp.sldProgress.gameObject);
+            if (pause)
             {
                 // Keep the pause touch target; hide only its icon.
                 var pause = panel.GetComponentsInChildren<Transform>(false)
@@ -154,31 +220,33 @@ internal static class SelectiveEffects
                     }
             }
         }
-        if (Mod.On("Effects.Combo"))
+        if (combo)
             foreach (var name in new[] { "PnlCommonUI", "PnlNewComboUI" })
                 HideUi(GameObject.Find(name));
-        if (Mod.On("Effects.Background") || Mod.On("Effects.FloorOnly"))
+        if (background || floorOnly)
         {
             var scene = GameGlobal.gGameMusicScene;
             if (scene != null)
             {
                 if (scene.scenes != null)
+                {
                     foreach (var root in scene.scenes)
-                        if (root != null) HideStageChildren(root.transform, Mod.On("Effects.FloorOnly") && !Mod.On("Effects.Background"));
-                else if (scene.scene != null) HideStageChildren(scene.scene.transform, Mod.On("Effects.FloorOnly") && !Mod.On("Effects.Background"));
+                        if (root != null) HideStageChildren(root.transform, floorOnly && !background);
+                }
+                else if (scene.scene != null) HideStageChildren(scene.scene.transform, floorOnly && !background);
             }
         }
-        if (Mod.On("Effects.HitPoints"))
+        if (hitPoints)
             foreach (var point in Resources.FindObjectsOfTypeAll<HitPointSubControl>())
                 if (point.gameObject.activeInHierarchy) HideVisuals(point.gameObject);
-        if (Mod.On("Effects.Girl"))
+        if (girl)
             foreach (var controller in UnityEngine.Resources.FindObjectsOfTypeAll<GirlActionController>())
                 if (controller.gameObject.activeInHierarchy)
                 {
                     HideVisuals(controller.go);
                     if (controller.ghostSk != null) HideVisuals(controller.ghostSk.gameObject);
                 }
-        if (Mod.On("Effects.HideElfin"))
+        if (hideElfin)
             foreach (var elfin in UnityEngine.Resources.FindObjectsOfTypeAll<ElfinCreate>())
                 if (elfin.gameObject.activeInHierarchy && elfin.m_SkeletonMecanim != null) HideVisuals(elfin.m_SkeletonMecanim.gameObject);
     }
@@ -203,7 +271,10 @@ internal static class SelectiveEffects
 [HarmonyPatch(typeof(Effect), nameof(Effect.CreateInstance))]
 internal static class EffectCreationPatch
 {
-    private static void Postfix(Effect __instance, GameObject __result) => Mod.Guard(() => SelectiveEffects.EffectCreated(__instance, __result));
+    private static void Postfix(Effect __instance, GameObject __result)
+    {
+        if (SelectiveEffects.Enabled) Mod.Guard(() => SelectiveEffects.EffectCreated(__instance, __result));
+    }
 }
 [HarmonyPatch(typeof(PnlBattle), nameof(PnlBattle.GameStart))]
 internal static class EffectBattleStart
@@ -224,9 +295,9 @@ internal static class FeverStartPatch
         Mod.Guard(() =>
         {
             SelectiveEffects.RestoreVisuals(__instance.gameObject);
-            if (Mod.On("Effects.Fever")) { SelectiveEffects.HideVisuals(__instance.gameObject); return; }
-            if (Mod.On("Effects.FeverBackground")) SelectiveEffects.HideVisuals(__instance.m_Background);
-            if (Mod.On("Effects.FeverStars") && __instance.m_Particles != null) foreach (var star in __instance.m_Particles) SelectiveEffects.HideVisuals(star);
+            if (SelectiveEffects.Wants("Fever")) { SelectiveEffects.HideVisuals(__instance.gameObject); return; }
+            if (SelectiveEffects.Wants("FeverBackground")) SelectiveEffects.HideVisuals(__instance.m_Background);
+            if (SelectiveEffects.Wants("FeverStars") && __instance.m_Particles != null) foreach (var star in __instance.m_Particles) SelectiveEffects.HideVisuals(star);
         });
     }
 }
@@ -235,7 +306,7 @@ internal static class FeverEndPatch
 {
     private static void Postfix(FeverEffectManager __instance)
     {
-        if (!SelectiveEffects.Enabled || !Mod.On("Effects.FeverTransition") || GlobalDataBase.dbTouhou?.isBadApple == true) return;
+        if (!SelectiveEffects.Enabled || !SelectiveEffects.Wants("FeverTransition") || GlobalDataBase.dbTouhou?.isBadApple == true) return;
         Mod.Guard(() =>
         {
             if (__instance.m_EndParticles != null) foreach (var particle in __instance.m_EndParticles) SelectiveEffects.HideVisuals(particle);
@@ -246,12 +317,16 @@ internal static class FeverEndPatch
 [HarmonyPatch(typeof(JudgeDisplay), nameof(JudgeDisplay.OnEnable))]
 internal static class PerfectJudgementPatch
 {
-    private static void Prefix(JudgeDisplay __instance) => Mod.Guard(() => SelectiveEffects.RestoreVisuals(__instance.gameObject));
+    private static void Prefix(JudgeDisplay __instance)
+    {
+        if (SelectiveEffects.HasHiddenVisuals) Mod.Guard(() => SelectiveEffects.RestoreVisuals(__instance.gameObject));
+    }
     private static void Postfix(JudgeDisplay __instance)
     {
+        if (!SelectiveEffects.Enabled || !SelectiveEffects.Wants("TruePerfect")) return;
         Mod.Guard(() =>
         {
-            if (SelectiveEffects.Enabled && Mod.On("Effects.TruePerfect") && BattleRoleAttributeComponent.instance?.judgeState == 0)
+            if (BattleRoleAttributeComponent.instance?.judgeState == 0)
                 SelectiveEffects.HideVisuals(__instance.gameObject);
         });
     }
@@ -261,10 +336,7 @@ internal static class HitEffectPatch
 {
     private static void Postfix(AttackEffectManager __instance)
     {
-        Mod.Guard(() =>
-        {
-            if (SelectiveEffects.Hide("Hit")) SelectiveEffects.HideVisuals(__instance.m_PlayResult);
-        });
+        if (SelectiveEffects.Hide("Hit")) Mod.Guard(() => SelectiveEffects.HideVisuals(__instance.m_PlayResult));
     }
 }
 [HarmonyPatch(typeof(BaseEnemyObjectController), nameof(BaseEnemyObjectController.OnControllerAttacked))]
@@ -275,8 +347,8 @@ internal static class EnemyVisualPatch
         if (!SelectiveEffects.Enabled) return;
         Mod.Guard(() =>
         {
-            if (Mod.On("Effects.All") || Mod.On("Effects.HitAnimation")) SelectiveEffects.HideEnemy(__instance);
-            if (Mod.On("Effects.Hit")) SelectiveEffects.HideVisuals(__instance.transform.Find("out_fx")?.gameObject);
+            if (SelectiveEffects.Wants("All") || SelectiveEffects.Wants("HitAnimation")) SelectiveEffects.HideEnemy(__instance);
+            if (SelectiveEffects.Wants("Hit")) SelectiveEffects.HideVisuals(__instance.transform.Find("out_fx")?.gameObject);
         });
     }
 }
@@ -287,7 +359,7 @@ internal static class HitPointPatch
     {
         Mod.Guard(() =>
         {
-            if (Mod.On("Effects.Enabled") && Mod.On("Effects.HitPoints")) SelectiveEffects.HideVisuals(__instance.gameObject);
+            if (SelectiveEffects.Toggled("HitPoints")) SelectiveEffects.HideVisuals(__instance.gameObject);
         });
     }
 }
@@ -295,13 +367,19 @@ internal static class HitPointPatch
 [HarmonyPatch(typeof(BaseEnemyObjectController), nameof(BaseEnemyObjectController.Init))]
 internal static class EnemyReusePatch
 {
-    private static void Prefix(BaseEnemyObjectController __instance) => Mod.Guard(() => SelectiveEffects.RestoreEnemy(__instance));
+    private static void Prefix(BaseEnemyObjectController __instance)
+    {
+        if (SelectiveEffects.HasHiddenEnemies) Mod.Guard(() => SelectiveEffects.RestoreEnemy(__instance));
+    }
 }
 
 [HarmonyPatch(typeof(Effect), nameof(Effect.Reset))]
 internal static class EffectReusePatch
 {
-    private static void Prefix(GameObject go) => Mod.Guard(() => SelectiveEffects.RestoreVisuals(go));
+    private static void Prefix(GameObject go)
+    {
+        if (SelectiveEffects.HasHiddenVisuals) Mod.Guard(() => SelectiveEffects.RestoreVisuals(go));
+    }
 }
 
 [HarmonyPatch(typeof(StatisticsManager), nameof(StatisticsManager.OnBattleEnd))]

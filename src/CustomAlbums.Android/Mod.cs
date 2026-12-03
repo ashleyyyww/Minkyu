@@ -6,18 +6,21 @@ namespace CustomAlbums.Android;
 public sealed class Mod : MelonMod
 {
     public static bool DialogueEnabled { get; set; }
+
     public static string GetAlbumPath(string uid) => AlbumCatalog.Albums.FirstOrDefault(a => a.Uid == uid)?.Path;
+
     public static T ReadAlbum<T>(string uid, Func<CustomAlbums.Core.MdmArchive, T> reader)
     {
         var album = AlbumCatalog.Albums.FirstOrDefault(a => a.Uid == uid)
             ?? throw new FileNotFoundException("Custom album unavailable");
-        lock (album.Archive)
-        {
-            album.CheckUnchanged();
-            return reader(album.Archive);
-        }
+        using var archive = CustomAlbums.Core.MdmArchive.Open(album.Path);
+        return reader(archive);
     }
+
+    public static byte[] ReadAlbumAsset(string uid, string name, int maxBytes) => ReadAlbum(uid, archive => archive.ReadAssetBytes(name, maxBytes));
+
     public static CustomAlbums.Core.ChartRecord GetPersonalBest(string uid, int difficulty) => CustomRecords.Get(uid, difficulty);
+
     public static string GetChartHash(string uid, int difficulty)
     {
         var album = AlbumCatalog.Albums.FirstOrDefault(a => a.Uid == uid);
@@ -26,6 +29,34 @@ public sealed class Mod : MelonMod
 
     internal static bool Ready { get; private set; }
     internal static MelonLogger.Instance Log { get; private set; }
+
+    public override void OnSceneWasLoaded(int buildIndex, string sceneName)
+    {
+        if (!Ready) return;
+        UnityEngine.AndroidJavaClass unity = null, overlay = null;
+        UnityEngine.AndroidJavaObject activity = null;
+        try
+        {
+            unity = new UnityEngine.AndroidJavaClass("com.unity3d.player.UnityPlayer");
+            activity = unity.GetStatic<UnityEngine.AndroidJavaObject>("currentActivity");
+            overlay = new UnityEngine.AndroidJavaClass("app.minkyu.loader.LoadingOverlay");
+            overlay.CallStatic("hide", activity);
+            LoggerInstance.Msg("MK_LOADING_COMPLETE scene=" + sceneName);
+        }
+        catch (Exception ex) { LoggerInstance.Warning("MK_LOADING_UI " + ex.Message); }
+        finally
+        {
+            ReleaseJava(overlay);
+            ReleaseJava(activity);
+            ReleaseJava(unity);
+        }
+    }
+
+    private static void ReleaseJava(UnityEngine.AndroidJavaObject reference)
+    {
+        try { reference?.Dispose(); }
+        catch (Exception ex) { Log?.Warning("MK_LOADING_UI_RELEASE " + ex.Message); }
+    }
 
     public override void OnInitializeMelon()
     {

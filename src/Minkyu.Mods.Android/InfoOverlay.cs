@@ -25,20 +25,31 @@ internal static class InfoOverlay
     private static string key, song, author, designer, bpm, difficulty;
     private static BestRun previous;
     private static Dictionary<string, BestRun> best = new();
-    private static bool loaded;
+    private static bool loaded, bestFileReadable = true;
     private static InfoJudgements judgements = new();
+    private static bool infoPlus, earlyLateAlways, accuracyRealtime, bestHighestScore;
+    private static string customFormat = "";
     private static string BestPath => Path.Combine(Application.persistentDataPath, "Minkyu", "personal-bests.json");
     private sealed record BestRun(int Score, float Accuracy, int Great, int Miss, int Early, int Late, int MissCollectible = 0, bool HasStats = true);
 
     internal static void Start(PnlBattle battle)
     {
+        Clear();
         panel = battle;
         judgements = new();
         if (!Mod.On("Info.Enabled")) return;
         if (!loaded)
         {
-            if (File.Exists(BestPath))
-                best = JsonConvert.DeserializeObject<Dictionary<string, BestRun>>(File.ReadAllText(BestPath)) ?? new();
+            try
+            {
+                if (File.Exists(BestPath))
+                    best = JsonConvert.DeserializeObject<Dictionary<string, BestRun>>(File.ReadAllText(BestPath)) ?? new();
+            }
+            catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+            {
+                bestFileReadable = false;
+                Mod.Log.Warning("Could not read personal bests: " + ex.Message);
+            }
             loaded = true;
         }
         var stage = GlobalDataBase.dbBattleStage;
@@ -77,7 +88,6 @@ internal static class InfoOverlay
             if (note.isAir && sky == 0) sky = note.noteData.speed;
             if (!note.isAir && ground == 0) ground = note.noteData.speed;
         }
-        if (label != null) Object.Destroy(label.gameObject);
         var source = panel.GetComponentInChildren<Text>(true);
         if (source == null) throw new InvalidOperationException("Native battle font unavailable");
         label = UiText.Create("Minkyu.InfoPlus", panel.transform, source);
@@ -88,9 +98,14 @@ internal static class InfoOverlay
 
     internal static void RefreshSettings()
     {
+        infoPlus = Mod.Settings.Get<string>("Info.Layout") == "Info+";
+        earlyLateAlways = Mod.Settings.Get<string>("Info.EarlyLate") == "Always";
+        accuracyRealtime = Mod.Settings.Get<string>("Info.AccuracyMode") == "Real-time";
+        bestHighestScore = Mod.Settings.Get<string>("Info.BestCriteria") == "Highest score";
+        customFormat = Mod.Settings.Get<string>("Info.Format");
         InfoHud.Refresh();
         if (label == null) return;
-        label.gameObject.SetActive(Mod.On("Info.Enabled") && Mod.Settings.Get<string>("Info.Layout") == "Compact");
+        label.gameObject.SetActive(Mod.On("Info.Enabled") && !infoPlus);
         label.fontSize = Mod.Settings.Get<int>("Info.Size");
         label.color = Mod.Settings.Get<string>("Info.Color") switch
         {
@@ -123,9 +138,8 @@ internal static class InfoOverlay
         var task = TaskStageTarget.instance;
         var role = BattleRoleAttributeComponent.instance;
         if (task == null || role == null) return;
-        var separate = Mod.Settings.Get<string>("Info.Layout") == "Info+";
-        var accuracy = separate ? judgements.Accuracy(total, task.m_PerfectResult, task.m_GreatResult, task.m_MusicCount, task.m_EnergyCount, task.m_RedPoint,
-            Mod.Settings.Get<string>("Info.AccuracyMode") == "Real-time") : task.GetAccuracy() * 100f;
+        var separate = infoPlus;
+        var accuracy = separate ? judgements.Accuracy(total, task.m_PerfectResult, task.m_GreatResult, task.m_MusicCount, task.m_EnergyCount, task.m_RedPoint, accuracyRealtime) : task.GetAccuracy() * 100f;
         var miss = separate ? judgements.MissOther + judgements.MissCollectible : task.GetMiss();
         var great = task.m_GreatResult;
         var rank = miss == 0 && great == 0 ? (role.early + role.late == 0 ? "TP" : "AP") : AccuracyRank(accuracy);
@@ -149,7 +163,7 @@ internal static class InfoOverlay
             ["pbStatsGap"] = previous?.HasStats != true ? "NO PB DATA" : $"{great - previous.Great:+0;-0;0}G {judgements.MissOther - previous.Miss:+0;-0;0}M {judgements.MissCollectible - previous.MissCollectible:+0;-0;0}H",
             ["skySpeed"] = sky.ToString(), ["groundSpeed"] = ground.ToString(), ["time"] = DateTime.Now.ToString("HH:mm")
         };
-        if (Mod.Settings.Get<string>("Info.Layout") == "Info+")
+        if (infoPlus)
         {
             string ColorText(string value, string color) => $"<color={color}>{value}</color>";
             var rankColor = rank switch { "TP" => "#ff0050", "AP" => "#fff000", "SS" => "#ccf0fe", "S" => "#ff0089", "A" => "#ad00ff", "B" => "#00bbff", "C" => "#00ff23", _ => "#a2a2a2" };
@@ -162,7 +176,7 @@ internal static class InfoOverlay
             if (great > 0) parts.Add(great + "G");
             if (judgements.MissOther > 0) parts.Add(judgements.MissOther + "M");
             if (judgements.MissCollectible > 0) parts.Add(judgements.MissCollectible + "H");
-            if (rank == "AP" || Mod.Settings.Get<string>("Info.EarlyLate") == "Always")
+            if (rank == "AP" || earlyLateAlways)
             {
                 if (role.early > 0) parts.Add(ColorText(role.early + "E", "#38bfee"));
                 if (role.late > 0) parts.Add(ColorText(role.late + "L", "#ff089f"));
@@ -175,7 +189,7 @@ internal static class InfoOverlay
             InfoHud.Update(values);
             return;
         }
-        var custom = Mod.Settings.Get<string>("Info.Format");
+        var custom = customFormat;
         if (custom.Length > 0)
         {
             foreach (var value in values) custom = custom.Replace("{" + value.Key + "}", value.Value, StringComparison.OrdinalIgnoreCase);
@@ -192,31 +206,33 @@ internal static class InfoOverlay
         if (Mod.On("Info.Clock")) lines.Add(values["time"]);
         label.text = string.Join("\n", lines);
     }
-    internal static void NoteResult(int index)
+    private static void UpdateNoteSpeed(Il2CppGameLogic.MusicData note)
     {
-        if (!Mod.On("Info.Enabled") || panel == null || key == null) return;
-        var note = StageBattleComponent.instance?.GetMusicDataByIdx(index);
         if (note?.noteData == null || note.noteData.type is < 1 or > 8 || note.isLongPressing) return;
         if (note.isAir) sky = note.noteData.speed;
         else ground = note.noteData.speed;
     }
 
+    internal static bool Tracking => key != null;
+
     internal static void PlayResult(int index, byte result)
     {
         if (key == null || !Mod.On("Info.Enabled")) return;
-        var note = StageBattleComponent.instance.GetMusicDataByIdx(index);
+        var note = StageBattleComponent.instance?.GetMusicDataByIdx(index);
         if (note?.noteData == null) return;
         if (result == 4 && note.noteData.type == 2) judgements.Block(note.objId);
         if (result == 1 && note.noteData.type == 3) judgements.Miss(note.objId, 3, note.isLongPressStart);
         if (note.noteData.type == 8) CountMulti(note, result);
-        NoteResult(index);
+        UpdateNoteSpeed(note);
     }
 
     internal static void MissNote(int index)
     {
         if (key == null || !Mod.On("Info.Enabled")) return;
-        var result = BattleEnemyManager.instance.GetPlayResult(index);
         var stage = StageBattleComponent.instance;
+        var enemyManager = BattleEnemyManager.instance;
+        if (stage == null || enemyManager == null) return;
+        var result = enemyManager.GetPlayResult(index);
         var note = stage.GetMusicDataByIdx(index);
         if (note?.noteData?.type == 8)
         {
@@ -229,9 +245,9 @@ internal static class InfoOverlay
         if (note.isDouble && note.noteData.type is not (2 or 4 or 6 or 7 or 8))
         {
             var other = stage.GetMusicDataByIdx(note.doubleIdx);
-            if (other != null) judgements.Miss(other.objId, other.noteData.type, other.isLongPressStart);
+            if (other?.noteData != null) judgements.Miss(other.objId, other.noteData.type, other.isLongPressStart);
         }
-        if (note.noteData.type != 2) NoteResult(index);
+        if (note.noteData.type != 2) UpdateNoteSpeed(note);
     }
 
     private static void CountMulti(Il2CppGameLogic.MusicData note, int result)
@@ -254,28 +270,52 @@ internal static class InfoOverlay
     internal static string AccuracyRank(float acc) => acc >= 95 ? "SS" : acc >= 90 ? "S" : acc >= 80 ? "A" : acc >= 70 ? "B" : acc >= 60 ? "C" : "D";
     internal static void End(bool fail)
     {
-        InfoHud.Clear();
-        if (key == null) return;
-        if (!fail && Mod.On("Info.Enabled"))
+        try
         {
-            var task = TaskStageTarget.instance;
-            var role = BattleRoleAttributeComponent.instance;
-            var accuracy = task == null ? 0 : (float)Math.Round(task.GetAccuracy() * 100, 2);
-            var improved = previous == null || (Mod.Settings.Get<string>("Info.BestCriteria") == "Highest score"
-                ? task != null && task.GetScore() > previous.Score
-                : task != null && accuracy > previous.Accuracy);
-            if (task != null && role != null && improved)
+            if (key == null) return;
+            if (!fail && Mod.On("Info.Enabled"))
             {
-                best[key] = new(task.GetScore(), accuracy, task.m_GreatResult, judgements.MissOther, role.early, role.late, judgements.MissCollectible);
-                var pending = BestPath + ".pending";
-                Directory.CreateDirectory(Path.GetDirectoryName(BestPath));
-                File.WriteAllText(pending, JsonConvert.SerializeObject(best));
-                File.Move(pending, BestPath, true);
+                var task = TaskStageTarget.instance;
+                var role = BattleRoleAttributeComponent.instance;
+                var accuracy = task == null ? 0 : (float)Math.Round(task.GetAccuracy() * 100, 2);
+                var improved = previous == null || (bestHighestScore
+                    ? task != null && task.GetScore() > previous.Score
+                    : task != null && accuracy > previous.Accuracy);
+                if (task != null && role != null && improved)
+                {
+                    best[key] = new(task.GetScore(), accuracy, task.m_GreatResult, judgements.MissOther, role.early, role.late, judgements.MissCollectible);
+                    if (bestFileReadable)
+                    {
+                        var pending = BestPath + ".pending";
+                        try
+                        {
+                            Directory.CreateDirectory(Path.GetDirectoryName(BestPath));
+                            File.WriteAllText(pending, JsonConvert.SerializeObject(best));
+                            File.Move(pending, BestPath, true);
+                        }
+                        finally
+                        {
+                            if (File.Exists(pending)) File.Delete(pending);
+                        }
+                    }
+                }
             }
         }
+        finally { Clear(); }
+    }
+
+    internal static void Destroyed(PnlBattle battle)
+    {
+        if (panel == battle) Clear();
+    }
+
+    private static void Clear()
+    {
+        key = null;
+        panel = null;
         if (label != null) Object.Destroy(label.gameObject);
         label = null;
-        key = null;
+        InfoHud.Clear();
     }
 
     internal static void Results(PnlVictory victory)
@@ -309,6 +349,12 @@ internal static class InfoBattleStart
 {
     private static void Postfix(PnlBattle __instance) => Mod.Guard(() => InfoOverlay.Start(__instance));
 }
+[HarmonyPatch(typeof(PnlBattle), nameof(PnlBattle.OnDestroy))]
+internal static class InfoBattleDestroyed
+{
+    private static void Prefix(PnlBattle __instance) => Mod.Guard(() => InfoOverlay.Destroyed(__instance));
+}
+
 [HarmonyPatch(typeof(StatisticsManager), nameof(StatisticsManager.OnBattleEnd))]
 internal static class InfoBattleEnd
 {
@@ -318,13 +364,19 @@ internal static class InfoBattleEnd
 [HarmonyPatch(typeof(BattleEnemyManager), nameof(BattleEnemyManager.SetPlayResult))]
 internal static class InfoNoteSpeedPatch
 {
-    private static void Postfix(int idx, byte result) => Mod.Guard(() => InfoOverlay.PlayResult(idx, result));
+    private static void Postfix(int idx, byte result)
+    {
+        if (InfoOverlay.Tracking) Mod.Guard(() => InfoOverlay.PlayResult(idx, result));
+    }
 }
 
 [HarmonyPatch(typeof(Il2CppGameLogic.GameMissPlay), nameof(Il2CppGameLogic.GameMissPlay.MissCube))]
 internal static class InfoMissPatch
 {
-    private static void Postfix(int idx) => Mod.Guard(() => InfoOverlay.MissNote(idx));
+    private static void Postfix(int idx)
+    {
+        if (InfoOverlay.Tracking) Mod.Guard(() => InfoOverlay.MissNote(idx));
+    }
 }
 
 [HarmonyPatch(typeof(PnlVictory), nameof(PnlVictory.SetDetailInfo))]

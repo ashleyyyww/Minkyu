@@ -21,7 +21,7 @@ internal static class ResourceHook
     [DllImport("libdobby.so", CallingConvention = CallingConvention.Cdecl)]
     private static extern int DobbyHook(IntPtr address, IntPtr replacement, out IntPtr trampoline);
     private static readonly Dictionary<string, Object> Cache = new(StringComparer.Ordinal);
-    private static readonly Queue<string> AudioOrder = new();
+    private static readonly Queue<(string Key, Object Asset)> AudioOrder = new();
     public static void PrepareLocalPlayback(AlbumRecord album)
     {
         album.CheckUnchanged();
@@ -29,9 +29,6 @@ internal static class ResourceHook
         var name = album.AssetPrefix + "_music";
         if (!Cache.TryGetValue(name, out var audio) || audio == null)
             Keep(name, AudioAssets.Load(album, false));
-        var cover = album.AssetPrefix + "_cover";
-        if (!Cache.TryGetValue(cover, out var artwork) || artwork == null)
-            Keep(cover, AudioAssets.Cover(album));
     }
 
     internal static bool HasMusic(AlbumRecord album) => Cache.TryGetValue(album.AssetPrefix + "_music", out var clip) && clip != null;
@@ -40,8 +37,6 @@ internal static class ResourceHook
     {
         album.CheckUnchanged();
         if (!HasMusic(album)) Keep(album.AssetPrefix + "_music", AudioAssets.Create(album, false, audio));
-        var cover = album.AssetPrefix + "_cover";
-        if (!Cache.TryGetValue(cover, out var artwork) || artwork == null) Keep(cover, AudioAssets.Cover(album));
     }
 
     // NativeHookAttach does nothing on Android; use Dobby.
@@ -88,6 +83,13 @@ internal static class ResourceHook
             {
                 Object result = null;
                 var suffix = name[(album.AssetPrefix.Length + 1)..];
+                if (suffix == "demo" && album.Archive.DemoEntry == null)
+                {
+                    suffix = "music";
+                    name = album.AssetPrefix + "_music";
+                    if (Cache.TryGetValue(name, out var fullTrack) && fullTrack != null)
+                        return fullTrack.Pointer;
+                }
                 if (suffix == "music" || suffix == "demo")
                     result = AudioAssets.Load(album, suffix == "demo");
                 else if (suffix == "cover")
@@ -160,12 +162,15 @@ internal static class ResourceHook
         Cache[name] = asset;
         if (asset is AudioClip)
         {
-            AudioOrder.Enqueue(name);
+            AudioOrder.Enqueue((name, asset));
             while (AudioOrder.Count > 4)
             {
-                var key = AudioOrder.Dequeue();
-                if (Cache.Remove(key, out var previous))
-                    Object.Destroy(previous);
+                var expired = AudioOrder.Dequeue();
+                if (Cache.TryGetValue(expired.Key, out var current) && ReferenceEquals(current, expired.Asset))
+                {
+                    Cache.Remove(expired.Key);
+                    Object.Destroy(expired.Asset);
+                }
             }
         }
     }

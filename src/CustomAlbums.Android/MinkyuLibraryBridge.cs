@@ -16,7 +16,7 @@ internal static class MinkyuLibraryBridge
     internal const int MaxCatalogBytes = 1024 * 1024;
     internal const int MaxAlbums = 256;
     internal const long MaxExpansionBytes = 4L * 1024 * 1024 * 1024;
-    private const string ExpansionName = "main.626.com.prpr.musedash.obb";
+    private const string ExpansionName = "main.637.com.prpr.musedash.obb";
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     internal sealed record Catalog(string Session, IReadOnlyList<Entry> Albums);
     internal sealed record Entry(string Id, string Name, string Uri);
@@ -79,18 +79,29 @@ internal static class MinkyuLibraryBridge
     internal static IReadOnlyList<string> Synchronize(string root, Stream catalogStream, string expectedSession, Func<string, Stream> openChart)
     {
         ValidateSession(expectedSession);
+        root = Path.GetFullPath(root);
         var catalog = ReadCatalog(catalogStream);
         if (!string.Equals(catalog.Session, expectedSession, StringComparison.Ordinal))
             throw new InvalidDataException("Manager catalog session does not match launch session.");
-        var library = new AlbumLibrary(Path.Combine(root, "Library"));
+        var options = new MdmReadOptions { KeepRawChartBytes = false };
+        var library = new AlbumLibrary(Path.Combine(root, "Library"), options);
+        var committed = new HashSet<string>(ReadPersistedPaths(root), StringComparer.Ordinal);
+        Mod.Log.Msg("CA_MINKYU_SYNC_BEGIN albums=" + catalog.Albums.Count);
         var paths = new List<string>();
         foreach (var entry in catalog.Albums)
         {
+            var cached = Path.Combine(library.RootDirectory, entry.Id + ".mdm");
+            if (committed.Contains(cached) && MatchesCachedChart(cached, entry.Id, options.MaxArchiveBytes))
+            {
+                paths.Add(cached);
+                continue;
+            }
             using var source = openChart(entry.Uri);
-            var path = library.Import(source);
-            if (!string.Equals(Path.GetFileNameWithoutExtension(path), entry.Id, StringComparison.Ordinal))
-                throw new InvalidDataException("Manager chart bytes do not match the declared SHA-256.");
-            paths.Add(path);
+            paths.Add(library.Import(source, archive =>
+            {
+                if (!string.Equals(archive.Id, entry.Id, StringComparison.Ordinal))
+                    throw new InvalidDataException("Manager chart bytes do not match the declared SHA-256.");
+            }));
         }
 
         var manifest = new JObject
@@ -121,6 +132,17 @@ internal static class MinkyuLibraryBridge
             Mod.Log.Msg("CA_MINKYU_CACHE_REMOVED files=" + removed);
         Mod.Log.Msg("CA_MINKYU_SYNC_READY albums=" + paths.Count + " freshLaunchRequired=true");
         return paths;
+    }
+
+    private static bool MatchesCachedChart(string path, string id, long maximumBytes)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            return stream.Length > 0 && stream.Length <= maximumBytes && Hash(stream) == id;
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
     }
 
     internal static IReadOnlyList<string> ReadPersistedPaths(string root)
@@ -188,25 +210,30 @@ internal static class MinkyuLibraryBridge
             throw new InvalidDataException("Android expansion directory must be absolute.");
         Directory.CreateDirectory(directory);
         var destination = Path.Combine(directory, ExpansionName);
-        if (Minkyu.Shared.LaunchFileVerification.Verify(destination, sha, MaxExpansionBytes, out _))
+        Mod.Log.Msg("CA_MINKYU_EXPANSION_BEGIN build=637");
+        var verification = System.Diagnostics.Stopwatch.StartNew();
+        if (Minkyu.Shared.LaunchFileVerification.Verify(destination, sha, MaxExpansionBytes, out var receiptReused))
+        {
+            Mod.Log.Msg($"CA_MINKYU_EXPANSION_READY reused=true bytes={new FileInfo(destination).Length} verificationMs={verification.ElapsedMilliseconds} receiptReused={receiptReused}");
             return;
+        }
 
         var temporary = destination + "." + Guid.NewGuid().ToString("N") + ".pending";
         try
         {
             long length;
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             using (var source = openExpansion())
             using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                length = CopyBounded(source, output, MaxExpansionBytes);
+                length = CopyBounded(source, output, MaxExpansionBytes, hash);
                 if (length == 0)
                     throw new InvalidDataException("Manager expansion is empty.");
                 output.Flush(true);
             }
 
-            using (var imported = File.OpenRead(temporary))
-                if (Hash(imported) != sha)
-                    throw new InvalidDataException("Manager expansion SHA-256 mismatch.");
+            if (!Convert.ToHexString(hash.GetHashAndReset()).Equals(sha, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Manager expansion SHA-256 mismatch.");
             File.Move(temporary, destination, true);
             Mod.Log.Msg("CA_MINKYU_EXPANSION_READY reused=false bytes=" + length);
         }
@@ -267,7 +294,7 @@ internal static class MinkyuLibraryBridge
     }
 
     private static string Hash(Stream stream) => Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
-    private static long CopyBounded(Stream source, Stream destination, long maximum)
+    private static long CopyBounded(Stream source, Stream destination, long maximum, IncrementalHash hash = null)
     {
         var buffer = new byte[128 * 1024];
         long total = 0;
@@ -277,6 +304,7 @@ internal static class MinkyuLibraryBridge
             if (count > maximum - total)
                 throw new InvalidDataException("Manager content exceeds size limit.");
             destination.Write(buffer, 0, count);
+            hash?.AppendData(buffer, 0, count);
             total += count;
         }
 

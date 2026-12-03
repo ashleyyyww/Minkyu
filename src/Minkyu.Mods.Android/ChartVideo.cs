@@ -14,6 +14,8 @@ namespace Minkyu.Mods;
 
 internal static class ChartVideo
 {
+    private static readonly object extractionGate = new();
+    private static CancellationTokenSource preparationCancellation;
     private static NativeVideo player;
     private static Camera videoCamera, gameCamera;
     private static CameraClearFlags originalClear;
@@ -34,28 +36,61 @@ internal static class ChartVideo
         var difficulty = stage.selectedDifficulty;
         if (CustomAlbums.Android.Mod.GetAlbumPath(uid) == null) return;
         var cache = Path.Combine(Application.temporaryCachePath, "MinkyuVideo");
-        preparing = Task.Run(() => CustomAlbums.Android.Mod.ReadAlbum(uid, archive =>
+        var cancellation = new CancellationTokenSource();
+        preparationCancellation = cancellation;
+        var token = cancellation.Token;
+        preparing = Task.Run(() =>
         {
-            var cinema = CinemaSettings.Read(archive);
-            if (cinema == null || !cinema.Difficulties.Contains(difficulty)) return default;
-            var file = Extract(archive, cinema, cache);
-            return (file, cinema);
-        }));
+            try
+            {
+                lock (extractionGate)
+                {
+                    token.ThrowIfCancellationRequested();
+                    return CustomAlbums.Android.Mod.ReadAlbum(uid, archive =>
+                    {
+                        var cinema = CinemaSettings.Read(archive);
+                        if (cinema == null || !cinema.Difficulties.Contains(difficulty)) return default;
+                        var file = Extract(archive, cinema, cache, token);
+                        return (file, cinema);
+                    });
+                }
+            }
+            catch (OperationCanceledException) { return default; }
+            catch (Exception ex)
+            {
+                Mod.Log.Warning("Custom video preparation failed: " + ex.Message);
+                return default;
+            }
+        });
     }
 
-    private static string Extract(MdmArchive archive, CinemaSettings cinema, string cache)
+    private static string Extract(MdmArchive archive, CinemaSettings cinema, string cache, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         Directory.CreateDirectory(cache);
         var file = Path.Combine(cache, archive.Id + ".mp4");
         if (!File.Exists(file))
         {
+            // Only one worker may extract or prune the cache at a time.
             var pending = file + ".pending";
-            if (File.Exists(pending)) File.Delete(pending);
-            archive.ExtractAsset(cinema.FileName, pending);
-            File.Move(pending, file);
-            foreach (var old in Directory.EnumerateFiles(cache, "*.mp4"))
-                if (old != file) File.Delete(old);
+            try
+            {
+                if (File.Exists(pending)) File.Delete(pending);
+                archive.ExtractAsset(cinema.FileName, pending, token);
+                token.ThrowIfCancellationRequested();
+                File.Move(pending, file, true);
+                foreach (var old in Directory.EnumerateFiles(cache, "*.mp4"))
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (old != file) File.Delete(old);
+                }
+            }
+            finally
+            {
+                if (File.Exists(pending)) File.Delete(pending);
+            }
         }
+        token.ThrowIfCancellationRequested();
         return file;
     }
 
@@ -109,7 +144,12 @@ internal static class ChartVideo
         {
             var done = preparing;
             preparing = null;
-            var result = done.GetAwaiter().GetResult();
+            if (done.IsFaulted || done.IsCanceled)
+            {
+                if (done.IsFaulted) Mod.Log.Warning("Custom video preparation failed: " + done.Exception?.GetBaseException().Message);
+                return;
+            }
+            var result = done.Result;
             if (result.File != null && Mod.On("Media.Video")) CreatePlayer(result.File, result.Settings);
         }
         if (player == null) return;
@@ -158,6 +198,7 @@ internal static class ChartVideo
             image.rectTransform.anchorMax = Vector2.one;
             image.rectTransform.offsetMin = image.rectTransform.offsetMax = Vector2.zero;
             var ratio = (float)player.width / player.height / videoCamera.aspect;
+            if (!float.IsFinite(ratio) || ratio <= 0) ratio = 1;
             image.uvRect = ratio < 1 ? new Rect(0, (1 - ratio) / 2, 1, ratio) : new Rect((1 - 1 / ratio) / 2, 0, 1 / ratio, 1);
             visible = true;
             videoCamera.enabled = true;
@@ -213,8 +254,12 @@ internal static class ChartVideo
 
     internal static void Stop()
     {
+        preparationCancellation?.Cancel();
+        preparationCancellation?.Dispose();
+        preparationCancellation = null;
         preparing = null;
-        if (player != null) player.Stop();
+        try { player?.Stop(); }
+        catch (Exception ex) { Mod.Log.Warning("Custom video stop failed: " + ex.Message); }
         player = null;
         if (gameCamera != null)
         {

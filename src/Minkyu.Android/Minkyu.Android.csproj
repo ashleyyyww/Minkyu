@@ -6,8 +6,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationId>app.minkyu.manager</ApplicationId>
-    <ApplicationVersion>8</ApplicationVersion>
-    <ApplicationDisplayVersion>0.2.0</ApplicationDisplayVersion>
+    <ApplicationVersion>19</ApplicationVersion>
+    <ApplicationDisplayVersion>0.2.1</ApplicationDisplayVersion>
     <PublishTrimmed Condition="'$(Configuration)' != 'Release'">false</PublishTrimmed>
     <RuntimeIdentifier>android-arm64</RuntimeIdentifier>
     <AndroidPackageFormats>apk</AndroidPackageFormats>
@@ -42,6 +42,7 @@
     <Compile Include="../../references/LemonLoaderInstaller/Core/Utilities/Axml/*.cs" Link="ThirdParty/Axml/%(Filename)%(Extension)" />
     <Compile Include="../../references/LemonLoaderInstaller/Core/Utilities/Signing/*.cs" Link="ThirdParty/Signing/%(Filename)%(Extension)" />
     <Compile Include="../../references/LemonLoaderInstaller/Core/IPatchLogger.cs" Link="ThirdParty/IPatchLogger.cs" />
+    <AndroidAsset Include="$(LoaderPayloadDirectory)/compatibility-637.zip" Link="compatibility-637.zip" />
     <AndroidAsset Include="$(LoaderPayloadDirectory)/loader-payload.zip" Link="loader-payload.zip" />
     <AndroidAsset Include="$(LoaderPayloadDirectory)/loader-payload.json" Link="loader-payload.json" />
     <AndroidAsset Include="../../licenses/*.txt" Link="licenses/%(Filename)%(Extension)" />

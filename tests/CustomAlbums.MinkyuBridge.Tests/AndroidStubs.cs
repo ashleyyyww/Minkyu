@@ -20,10 +20,7 @@ namespace UnityEngine
 
     public static class Application
     {
-        public static string persistentDataPath
-        {
-            get; set;
-        }
+        public static string persistentDataPath { get; set; }
     }
 }
 

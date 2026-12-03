@@ -1,11 +1,9 @@
 Minkyu
 Copyright 2026 ashleyyyww
 
-The APK preparation and signing implementation includes code from
+APK parsing and signing use code from
 LemonLoader/MelonLoaderInstaller, commit ac443fce9f2ef890caddf8c64bba9194a43361bd.
-The upstream license and author notices apply to that code. The vendored copy retains the AXML and V2 signing utilities used by the Android
-manager. The old installer pipeline, unused V1 signer and shared fallback
-signing key are omitted. The manager generates and validates a private key
+The AXML and V2 signing utilities retain their upstream license and author notices. The manager generates and validates a private key
 for each installation; invalid saved keys stop preparation.
 The retained signer requires complete stream reads and validates loaded key material.
 Source: https://github.com/LemonLoader/MelonLoaderInstaller
@@ -28,7 +26,8 @@ src/LoaderFixes and src/LoaderFixes.Android. The source versions are linked in d
 Unity runtime dependencies remain subject to their upstream terms.
 The Android API reference bundle contains generated declarations only;
 method implementations and native offsets are not included.
-No Muse Dash APK, OBB, game implementation, chart or private signing key is included in this repository.
+The source tree excludes game APKs, expansion files and private signing keys.
+The app bundles the verified 6.9.0 ARM64 game library and metadata for offline compatibility repair.
 
 .NET for Android: https://github.com/dotnet/android
 License and notices: https://github.com/dotnet/android/blob/main/LICENSE.TXT
@@ -56,8 +55,7 @@ Scoreboard Characters and Rank Preview are adapted from bnfour/md-mods,
 commit a701e25953c1c6ca57d8d694b9e61912c151da68.
 Source: https://github.com/bnfour/md-mods
 License: licenses/BnfourMods-MIT.txt
-Includes its scoreboard sprite sheet. Android slices the original grid directly,
-without SkiaSharp. New characters outside the sheet use the game's portraits.
+Includes its scoreboard sprite sheet.
 
 SelectiveEffects Android implements the options described by MDMods/SelectiveEffects.
 Reference: https://github.com/MDMods/SelectiveEffects/tree/7abc8b08d9d64b508e7a344e613b0183533a8d44

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using CustomAlbums.Data;
 using CustomAlbums.Managers;
 using CustomAlbums.Utilities;
@@ -14,7 +15,7 @@ using UnityEngine;
 using static CustomAlbums.Data.BmsStates;
 using Animation = Il2CppSpine.Animation;
 using Decimal = Il2CppSystem.Decimal;
-using MelonLoader;
+using Logger = CustomAlbums.Utilities.Logger;
 
 namespace CustomAlbums;
 
@@ -23,11 +24,12 @@ internal static class BmsLoader
     private static readonly Dictionary<string, NoteConfigData> NoteData = new();
     private static readonly Dictionary<string, Dictionary<string, NoteConfigData>> BossData = new();
     private static Decimal _delay;
-    private static readonly MelonLogger.Instance Logger = new(nameof(BmsLoader));
+    private static readonly Logger Logger = new(nameof(BmsLoader));
     private static readonly Dictionary<string, float> StartDelayCache = new();
     private static readonly Dictionary<(string scene, string animation), float> AnimationDurationCache = new();
     internal static StageInfo TransmuteData(Bms bms)
     {
+        var stopwatch = Stopwatch.StartNew();
         if (NoteData.Count == 0)
             InitNoteData();
         MusicDataManager.Clear();
@@ -52,6 +54,8 @@ internal static class BmsLoader
         foreach (var musicData in MusicDataManager.Data)
             CustomAlbums.Android.NativeValueList.AddChecked(stageInfo.musicDatas, musicData);
         stageInfo.delay = _delay;
+        stopwatch.Stop();
+        Logger.Msg($"Transmuted BMS in {stopwatch.Elapsed}");
         MusicDataManager.Clear();
         return stageInfo;
     }
@@ -145,6 +149,7 @@ internal static class BmsLoader
             exitMusicData.noteData = exitNoteData;
             MusicDataManager.Add(exitMusicData);
             bossData.Add(exitMusicData);
+            Logger.Msg("Added missing boss exit at " + exitConfig.time);
         }
 
         NoteConfigData cachedGearConfig = null;
@@ -185,6 +190,8 @@ internal static class BmsLoader
 
             if (!correctState)
                 continue;
+            if (usedState is not (BossState.Phase1 or BossState.Phase2))
+                continue;
             if ((ahead && AnimStatesLeft[data.noteData.boss_action] == usedState) || (!ahead && AnimStatesRight[data.noteData.boss_action] == usedState))
                 continue;
             var phase = usedState == BossState.Phase1 ? 1 : 2;
@@ -216,6 +223,7 @@ internal static class BmsLoader
             fixedGear.noteData = phaseGearConfig;
             MusicDataManager.Set(fixedGear.objId, fixedGear);
             bossData[i] = fixedGear;
+            Logger.Msg($"Fixed gear at tick {data.tick}.");
         }
 
         var bossState = BossState.OffScreen;

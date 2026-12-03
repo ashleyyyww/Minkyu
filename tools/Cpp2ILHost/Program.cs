@@ -1,0 +1,17 @@
+using Cpp2IL.Core;
+using Cpp2IL.Core.Api;
+using Cpp2IL.Core.Logging;
+using AssetRipper.Primitives;
+if (args.Length != 3) throw new ArgumentException("binary metadata output");
+Logger.InfoLog += (l,s) => Console.WriteLine($"[{s}] {l.TrimEnd()}");
+Logger.ErrorLog += (l,s) => Console.Error.WriteLine($"[{s}] {l.TrimEnd()}");
+Cpp2IlApi.Init(); Cpp2IlApi.ConfigureLib(false);
+var output = OutputFormatRegistry.GetFormat("dummydll");
+output.OnOutputFormatSelected();
+Cpp2IlApi.InitializeLibCpp2Il(Path.GetFullPath(args[0]),Path.GetFullPath(args[1]),UnityVersion.Parse("2019.4.41f1"));
+var layer = ProcessingLayerRegistry.GetById("attributeinjector");
+var layers = new List<Cpp2IlProcessingLayer>{layer};
+layer.PreProcess(Cpp2IlApi.CurrentAppContext,layers);
+foreach(var current in layers) current.Process(Cpp2IlApi.CurrentAppContext);
+output.DoOutput(Cpp2IlApi.CurrentAppContext,Path.GetFullPath(args[2]));
+Console.WriteLine("CPP2IL_HOST_COMPLETE");

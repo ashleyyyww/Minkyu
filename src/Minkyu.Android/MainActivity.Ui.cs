@@ -26,6 +26,7 @@ public sealed partial class MainActivity
     private TextView status = null!, summary = null!;
     private SongAdapter? songAdapter;
     private readonly Dictionary<string, Bitmap> artwork = new();
+    private readonly Queue<string> artworkOrder = new();
     private int D(float value) => (int)(value * Resources!.DisplayMetrics!.Density + .5f);
     private Color ThemeColor(int attr)
     {
@@ -145,14 +146,22 @@ public sealed partial class MainActivity
         else
             RenderLibrary();
         page.AddView(status);
+        preparationBar = null;
         if (busy)
-            page.AddView(new LinearProgressIndicator(this) { Indeterminate = true }, new LinearLayout.LayoutParams(-1, D(4)));
+        {
+            preparationBar = new LinearProgressIndicator(this) { Indeterminate = !operation.StartsWith("Preparing", StringComparison.Ordinal), Max = 100, Progress = Math.Max(0, preparationPercent) };
+            page.AddView(preparationBar, new LinearLayout.LayoutParams(-1, D(4)));
+        }
         SetContentView(page);
         page.RequestApplyInsets();
     }
 
+    private (LibraryItem Item, string SearchText)[] searchableSongs = Array.Empty<(LibraryItem, string)>();
+
     private void RenderLibrary()
     {
+        searchableSongs = store.Read().OrderBy(i => i.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(i => (i, i.Name + " " + i.Author)).ToArray();
         if (searchVisible)
         {
             var container = new Google.Android.Material.TextField.TextInputLayout(this)
@@ -160,7 +169,7 @@ public sealed partial class MainActivity
                 Hint = "Search songs"
             };
             container.SetPadding(D(16), 0, D(16), D(4));
-            var input = new Google.Android.Material.TextField.TextInputEditText(container.Context!)
+            var input = new Google.Android.Material.TextField.TextInputEditText(this)
             {
                 Text = search
             };
@@ -183,7 +192,7 @@ public sealed partial class MainActivity
         songAdapter = new SongAdapter(this);
         list.SetAdapter(songAdapter);
         content.AddView(list, new FrameLayout.LayoutParams(-1, -1));
-        if (store.Read().Count == 0)
+        if (searchableSongs.Length == 0)
         {
             var empty = new LinearLayout(this)
             {
@@ -233,12 +242,11 @@ public sealed partial class MainActivity
 
     private void RefreshSongs()
     {
-        var all = store.Read();
-        var selected = all.Where(i => (i.Name + " " + i.Author).Contains(search, StringComparison.OrdinalIgnoreCase)).OrderBy(i => i.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        var selected = searchableSongs.Where(i => i.SearchText.Contains(search, StringComparison.OrdinalIgnoreCase)).Select(i => i.Item).ToList();
         songAdapter?.SetItems(selected);
         if (summary != null)
         {
-            var count = all.Count;
+            var count = searchableSongs.Length;
             summary.Text = $"{count} song{(count == 1 ? "" : "s")}";
         }
     }
@@ -307,7 +315,7 @@ public sealed partial class MainActivity
         {
             body.AddView(Text("Choose your Muse Dash APK", 28, true));
             Gap(body, 16);
-            body.AddView(Text("Pick the APK you saved on your phone.", 16));
+            body.AddView(Text("Choose your Muse Dash file to get started.", 16));
             Gap(body, 32);
             body.AddView(ActionButton("Choose APK", () => Pick(42, false)));
             if (ApkPreparation.HasCurrentPreparedApk(this))
@@ -315,7 +323,7 @@ public sealed partial class MainActivity
                 Gap(body, 12);
                 body.AddView(ActionButton("Continue", () =>
                 {
-                    SetSetupStep(2);
+                    SetSetupStep(File.Exists(store.ExpansionPath) ? 3 : 2);
                     Render();
                 }, true));
             }
@@ -324,9 +332,9 @@ public sealed partial class MainActivity
         {
             body.AddView(Text("Add the game data", 28, true));
             Gap(body, 16);
-            body.AddView(Text("Choose the .obb file that came with your APK.", 16));
+            body.AddView(Text("Choose your game data file.", 16));
             Gap(body, 32);
-            body.AddView(ActionButton("Choose OBB", () => Pick(43, false)));
+            body.AddView(ActionButton("Choose file", () => Pick(43, false)));
             if (File.Exists(store.ExpansionPath))
             {
                 Gap(body, 12);
@@ -341,7 +349,7 @@ public sealed partial class MainActivity
         {
             body.AddView(Text("Install Muse Dash", 28, true));
             Gap(body, 16);
-            body.AddView(Text("The game is ready to install. If Android asks you to remove your old copy, back up your saves first. Removing the game can delete your progress.", 16));
+            body.AddView(Text("Muse Dash is ready.", 16));
             Gap(body, 32);
             body.AddView(ActionButton("Install", InstallPrepared));
             Gap(body, 12);
@@ -360,20 +368,47 @@ public sealed partial class MainActivity
 
     private void RenderSettings()
     {
-        Setting("Game setup", "Prepare or reinstall Muse Dash", () =>
+        Setting("Game setup", "Set up Muse Dash", () =>
         {
             setup = true;
             settings = false;
             SetSetupStep(0);
             Render();
         });
-        var version = PackageManager!.GetPackageInfo(PackageName!, 0)!.VersionName;
-        Setting("About", "Version " + version, () => new MaterialAlertDialogBuilder(this).SetTitle("Minkyu")!.SetMessage("Version " + version)!.SetPositiveButton("Close", (_, _) =>
+        Setting("Copy crash log", null, CopyCrashLog);
+        Setting("About", "Version 0.2.1", () => new MaterialAlertDialogBuilder(this).SetTitle("Minkyu")!.SetMessage("Version 0.2.1")!.SetPositiveButton("Close", (_, _) =>
         {
         })!.Show());
     }
 
-    private void Setting(string title, string subtitle, Action action)
+    private bool copyingCrashLog;
+
+    private async void CopyCrashLog()
+    {
+        if (copyingCrashLog) return;
+        copyingCrashLog = true;
+        try
+        {
+            var context = ApplicationContext!;
+            var report = await Task.Run(() => Diagnostics.CreateReport(context));
+            if (IsDestroyed || IsFinishing) return;
+            var clipboard = GetSystemService(ClipboardService) as Android.Content.ClipboardManager
+                ?? throw new InvalidOperationException("Clipboard unavailable.");
+            clipboard.PrimaryClip = ClipData.NewPlainText("Minkyu crash log", report);
+            Toast.MakeText(this, "Crash log copied", ToastLength.Short)!.Show();
+        }
+        catch (Exception ex)
+        {
+            if (!IsDestroyed && !IsFinishing)
+                new MaterialAlertDialogBuilder(this)!.SetTitle("Couldn't copy the log")!.SetMessage(ex.Message)!.SetPositiveButton("OK", (_, _) => { })!.Show();
+        }
+        finally
+        {
+            copyingCrashLog = false;
+        }
+    }
+
+    private void Setting(string title, string? subtitle, Action action)
     {
         var row = new LinearLayout(this)
         {
@@ -383,10 +418,71 @@ public sealed partial class MainActivity
         };
         row.SetPadding(0, D(20), 0, D(20));
         row.AddView(Text(title, 16, true));
-        Gap(row, 5);
-        row.AddView(Text(subtitle));
+        if (!string.IsNullOrEmpty(subtitle))
+        {
+            Gap(row, 5);
+            row.AddView(Text(subtitle));
+        }
         row.Click += (_, _) => action();
         body.AddView(row);
+    }
+
+    private readonly SemaphoreSlim coverDecode = new(1);
+    private readonly HashSet<string> missingArtwork = new();
+
+    private async Task LoadArtwork(SongHolder view, LibraryItem item, CancellationToken cancellation)
+    {
+        try
+        {
+            await coverDecode.WaitAsync(cancellation);
+            try
+            {
+                cancellation.ThrowIfCancellationRequested();
+                if (missingArtwork.Contains(item.Id)) return;
+                if (!artwork.TryGetValue(item.Id, out var bitmap))
+                {
+                    var target = D(56);
+                    bitmap = await Task.Run(() => DecodeArtwork(item, target, cancellation), cancellation);
+                    if (cancellation.IsCancellationRequested || IsDestroyed)
+                    {
+                        bitmap?.Dispose();
+                        return;
+                    }
+                    if (bitmap == null)
+                    {
+                        if (missingArtwork.Count >= 256) missingArtwork.Clear();
+                        missingArtwork.Add(item.Id);
+                        return;
+                    }
+                    while (artwork.Count >= 32) artwork.Remove(artworkOrder.Dequeue());
+                    artwork[item.Id] = bitmap;
+                    artworkOrder.Enqueue(item.Id);
+                }
+                if (view.Item?.Id == item.Id && !cancellation.IsCancellationRequested && !IsDestroyed)
+                    view.Cover.SetImageBitmap(bitmap);
+            }
+            finally { coverDecode.Release(); }
+        }
+        catch (System.OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            global::Android.Util.Log.Debug("Minkyu", "Cover unavailable: " + ex.Message);
+        }
+    }
+
+    private Bitmap? DecodeArtwork(LibraryItem item, int target, CancellationToken cancellation)
+    {
+        var bytes = store.Cover(item, cancellation);
+        if (bytes == null) return null;
+        cancellation.ThrowIfCancellationRequested();
+        using var options = new BitmapFactory.Options { InJustDecodeBounds = true };
+        BitmapFactory.DecodeByteArray(bytes, 0, bytes.Length, options);
+        if (options.OutWidth <= 0 || options.OutHeight <= 0) return null;
+        var sample = 1;
+        while (Math.Max(options.OutWidth, options.OutHeight) / sample > target * 2 && sample < 32768) sample *= 2;
+        options.InJustDecodeBounds = false;
+        options.InSampleSize = sample;
+        return BitmapFactory.DecodeByteArray(bytes, 0, bytes.Length, options);
     }
 
     private sealed class SongAdapter(MainActivity activity) : RecyclerView.Adapter
@@ -453,35 +549,36 @@ public sealed partial class MainActivity
             view.Title.Text = item.Name;
             view.Author.Text = item.Author;
             view.Details.Text = $"Level {item.Difficulty}";
-            view.Cover.SetImageResource(Resource.Drawable.ic_music_note);
-            try
-            {
-                if (!activity.artwork.TryGetValue(item.Id, out var bitmap))
-                {
-                    var bytes = activity.store.Cover(item);
-                    if (bytes != null)
-                    {
-                        bitmap = BitmapFactory.DecodeByteArray(bytes, 0, bytes.Length, new BitmapFactory.Options { InSampleSize = 4 });
-                        if (bitmap != null)
-                            activity.artwork[item.Id] = bitmap;
-                    }
-                }
-
-                if (bitmap != null)
-                    view.Cover.SetImageBitmap(bitmap);
-            }
-            catch
-            {
-            }
-
+            view.CancelArtwork();
             view.Item = item;
+            if (activity.artwork.TryGetValue(item.Id, out var bitmap))
+                view.Cover.SetImageBitmap(bitmap);
+            else
+            {
+                view.Cover.SetImageResource(Resource.Drawable.ic_music_note);
+                if (!activity.missingArtwork.Contains(item.Id))
+                {
+                    view.ArtworkRequest = new CancellationTokenSource();
+                    _ = activity.LoadArtwork(view, item, view.ArtworkRequest.Token);
+                }
+            }
+
             view.More.ContentDescription = "Options for " + item.Name;
             if (!view.Bound)
             {
-                view.More.Click += (_, _) => activity.SongMenu(view.Item!);
-                view.ItemView.Click += (_, _) => activity.SongMenu(view.Item!);
+                view.More.Click += (_, _) => { if (view.Item is { } current) activity.SongMenu(current); };
+                view.ItemView.Click += (_, _) => { if (view.Item is { } current) activity.SongMenu(current); };
                 view.Bound = true;
             }
+        }
+
+        public override void OnViewRecycled(Java.Lang.Object holder)
+        {
+            var view = (SongHolder)holder;
+            view.CancelArtwork();
+            view.Item = null;
+            view.Cover.SetImageDrawable(null);
+            base.OnViewRecycled(holder);
         }
     }
 
@@ -492,6 +589,14 @@ public sealed partial class MainActivity
         internal readonly View More = more;
         internal LibraryItem? Item;
         internal bool Bound;
+        internal CancellationTokenSource? ArtworkRequest;
+
+        internal void CancelArtwork()
+        {
+            ArtworkRequest?.Cancel();
+            ArtworkRequest?.Dispose();
+            ArtworkRequest = null;
+        }
     }
 
     private sealed class PageInsets : Java.Lang.Object, View.IOnApplyWindowInsetsListener

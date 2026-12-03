@@ -40,6 +40,7 @@ internal static class CustomAlbumTag
             tag.InitCustomTagInfo(custom);
             sort.Insert(Math.Max(0, sort.Count - 4), 999);
             GlobalDataBase.dbMusicTag.AddAlbumTagData(999, tag);
+            Mod.Log.Msg("CA_CUSTOM_SECTION_REGISTERED songs=" + AlbumCatalog.Albums.Count);
         }
         catch (Exception ex)
         {
@@ -58,6 +59,7 @@ internal static class LimitSyntheticAlbumEnumeration
         foreach (var album in albums.GetAllDatas())
             if (album.uid != AlbumCatalog.PackageUid)
                 maximum = Math.Max(maximum, album.albumUidIndex);
+        // The synthetic album index must not extend enumeration of official resource bundles.
         albums.m_MaxAlbumUid = maximum;
     }
 }

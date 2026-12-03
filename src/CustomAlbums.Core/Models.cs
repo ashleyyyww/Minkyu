@@ -15,6 +15,7 @@ namespace CustomAlbums.Core
         public int MaxEventsPerChart { get; set; } = 1000000;
         public int MaxCompressionRatio { get; set; } = 1000;
         public bool RequireRecognizedAudioHeader { get; set; } = true;
+        public bool KeepRawChartBytes { get; set; } = true;
 
         internal MdmReadOptions Snapshot()
         {

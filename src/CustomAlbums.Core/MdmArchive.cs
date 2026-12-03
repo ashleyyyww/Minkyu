@@ -5,6 +5,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -17,11 +18,14 @@ namespace CustomAlbums.Core
         private readonly Dictionary<string, ZipArchiveEntry> entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.Ordinal);
         private readonly Dictionary<string, uint> crc32 = new Dictionary<string, uint>(StringComparer.Ordinal);
         private bool disposed;
-        private MdmArchive(FileStream stream, MdmReadOptions options)
+        private MdmArchive(FileStream stream, MdmReadOptions options, bool coverOnly = false)
         {
             this.options = options;
-            using (var sha = SHA256.Create())
-                Id = BmsParser.Hex(sha.ComputeHash(stream));
+            if (!coverOnly)
+            {
+                using (var sha = SHA256.Create())
+                    Id = BmsParser.Hex(sha.ComputeHash(stream));
+            }
             var checksums = ValidateCentralDirectory(stream, options);
             stream.Position = 0;
             zip = new ZipArchive(stream, ZipArchiveMode.Read, false);
@@ -51,28 +55,22 @@ namespace CustomAlbums.Core
                     }
                 }
 
+                CoverEntry = entries.ContainsKey("cover.png") ? "cover.png" : null;
+                if (CoverEntry != null)
+                    CheckCoverHeader(CoverEntry);
+                if (coverOnly)
+                    return;
+
                 Assets = entries.Values.Select(e => new MdmAsset { Name = e.FullName, Length = e.Length, CompressedLength = e.CompressedLength }).ToList().AsReadOnly();
                 Metadata = ParseMetadata(ReadAssetBytes("info.json", options.MaxMetadataBytes));
                 MusicEntry = entries.ContainsKey("music.ogg") ? "music.ogg" : entries.ContainsKey("music.mp3") ? "music.mp3" : "";
                 if (MusicEntry.Length == 0)
                     throw new InvalidDataException("Missing root music.ogg or music.mp3.");
                 DemoEntry = entries.ContainsKey("demo.ogg") ? "demo.ogg" : entries.ContainsKey("demo.mp3") ? "demo.mp3" : null;
-                CoverEntry = entries.ContainsKey("cover.png") ? "cover.png" : null;
                 if (options.RequireRecognizedAudioHeader)
                     CheckAudioHeader(MusicEntry);
                 if (DemoEntry != null && options.RequireRecognizedAudioHeader)
                     CheckAudioHeader(DemoEntry);
-                if (CoverEntry != null)
-                {
-                    var head = ReadPrefix(CoverEntry, 24);
-                    var png = new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 };
-                    if (head.Length < 24 || !head.Take(8).SequenceEqual(png))
-                        throw new InvalidDataException("cover.png has no PNG header.");
-                    var width = (uint)head[16] << 24 | (uint)head[17] << 16 | (uint)head[18] << 8 | head[19];
-                    var height = (uint)head[20] << 24 | (uint)head[21] << 16 | (uint)head[22] << 8 | head[23];
-                    if (width == 0 || height == 0 || width > 8192 || height > 8192 || (ulong)width * height > 32UL * 1024 * 1024)
-                        throw new InvalidDataException("cover.png dimensions exceed limits.");
-                }
 
                 var charts = new Dictionary<int, BmsChart>();
                 var warnings = new List<string>();
@@ -85,7 +83,8 @@ namespace CustomAlbums.Core
                         continue;
                     }
 
-                    charts.Add(difficulty.Key, BmsParser.Parse(ReadAssetBytes(entryName, options.MaxChartBytes), difficulty.Key, entryName, options.MaxEventsPerChart));
+                    charts.Add(difficulty.Key, BmsParser.Parse(ReadAssetBytes(entryName, options.MaxChartBytes),
+                        difficulty.Key, entryName, options.MaxEventsPerChart, options.KeepRawChartBytes));
                 }
 
                 if (charts.Count == 0)
@@ -103,7 +102,7 @@ namespace CustomAlbums.Core
             }
         }
 
-        public string Id { get; }
+        public string Id { get; } = "";
         public AlbumMetadata Metadata { get; } = new AlbumMetadata();
         public IReadOnlyDictionary<int, BmsChart> Charts { get; } = new Dictionary<int, BmsChart>();
         public IReadOnlyList<MdmAsset> Assets { get; } = new MdmAsset[0];
@@ -112,7 +111,16 @@ namespace CustomAlbums.Core
         public string? DemoEntry { get; }
         public string? CoverEntry { get; }
 
-        public static MdmArchive Open(string path, MdmReadOptions? options = null)
+        public static MdmArchive Open(string path, MdmReadOptions? options = null) => Open(path, options, false);
+
+        public static byte[]? ReadCover(string path, int maxBytes, CancellationToken cancellation = default)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            using (var archive = Open(path, null, true))
+                return archive.CoverEntry == null ? null : archive.ReadAssetBytes(archive.CoverEntry, maxBytes, cancellation);
+        }
+
+        private static MdmArchive Open(string path, MdmReadOptions? options, bool coverOnly)
         {
             var snapshot = (options ?? new MdmReadOptions()).Snapshot();
             var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -120,7 +128,7 @@ namespace CustomAlbums.Core
             {
                 if (stream.Length > snapshot.MaxArchiveBytes)
                     throw new InvalidDataException("Archive exceeds compressed size limit.");
-                return new MdmArchive(stream, snapshot);
+                return new MdmArchive(stream, snapshot, coverOnly);
             }
             catch
             {
@@ -138,8 +146,11 @@ namespace CustomAlbums.Core
             return new BoundedReadStream(entry.Open(), entry.Length, crc32[name]);
         }
 
-        public byte[] ReadAssetBytes(string name, int maxBytes)
+        public byte[] ReadAssetBytes(string name, int maxBytes) => ReadAssetBytes(name, maxBytes, CancellationToken.None);
+
+        public byte[] ReadAssetBytes(string name, int maxBytes, CancellationToken cancellation)
         {
+            cancellation.ThrowIfCancellationRequested();
             if (maxBytes <= 0)
                 throw new ArgumentOutOfRangeException(nameof(maxBytes));
             if (!entries.TryGetValue(name, out var entry))
@@ -147,15 +158,27 @@ namespace CustomAlbums.Core
             if (entry.Length > maxBytes)
                 throw new InvalidDataException(name + " exceeds requested memory limit.");
             using (var stream = OpenAsset(name))
-            using (var memory = new MemoryStream((int)entry.Length))
             {
-                CopyBounded(stream, memory, maxBytes);
-                return memory.ToArray();
+                var bytes = new byte[(int)entry.Length];
+                var offset = 0;
+                while (offset < bytes.Length)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    offset += stream.Read(bytes, offset, Math.Min(128 * 1024, bytes.Length - offset));
+                }
+                cancellation.ThrowIfCancellationRequested();
+                // Force the final length and CRC checks, including for empty entries.
+                if (stream.ReadByte() != -1)
+                    throw new InvalidDataException("ZIP data exceeds declared length.");
+                return bytes;
             }
         }
 
-        public void ExtractAsset(string name, string destination)
+        public void ExtractAsset(string name, string destination) => ExtractAsset(name, destination, CancellationToken.None);
+
+        public void ExtractAsset(string name, string destination, CancellationToken cancellation)
         {
+            cancellation.ThrowIfCancellationRequested();
             if (!entries.TryGetValue(name, out var entry))
                 throw new FileNotFoundException("Missing MDM asset.", name);
             var created = false;
@@ -165,7 +188,7 @@ namespace CustomAlbums.Core
                 using (var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     created = true;
-                    CopyBounded(input, output, Math.Min(options.MaxEntryBytes, entry.Length));
+                    CopyBounded(input, output, Math.Min(options.MaxEntryBytes, entry.Length), cancellation);
                 }
             }
             catch
@@ -196,6 +219,18 @@ namespace CustomAlbums.Core
             var mp3 = head.Length >= 3 && ((head[0] == 'I' && head[1] == 'D' && head[2] == '3') || (head[0] == 0xFF && (head[1] & 0xE0) == 0xE0));
             if (name.EndsWith(".ogg", StringComparison.Ordinal) ? !ogg : !mp3)
                 throw new InvalidDataException(name + " has no recognized audio header.");
+        }
+
+        private void CheckCoverHeader(string name)
+        {
+            var head = ReadPrefix(name, 24);
+            var png = new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 };
+            if (head.Length < 24 || !head.Take(8).SequenceEqual(png))
+                throw new InvalidDataException("cover.png has no PNG header.");
+            var width = (uint)head[16] << 24 | (uint)head[17] << 16 | (uint)head[18] << 8 | head[19];
+            var height = (uint)head[20] << 24 | (uint)head[21] << 16 | (uint)head[22] << 8 | head[23];
+            if (width == 0 || height == 0 || width > 8192 || height > 8192 || (ulong)width * height > 32UL * 1024 * 1024)
+                throw new InvalidDataException("cover.png dimensions exceed limits.");
         }
 
         private static AlbumMetadata ParseMetadata(byte[] bytes)
@@ -366,13 +401,17 @@ namespace CustomAlbums.Core
             }
         }
 
-        internal static void CopyBounded(Stream input, Stream output, long maxBytes)
+        internal static void CopyBounded(Stream input, Stream output, long maxBytes, CancellationToken cancellation = default)
         {
             var buffer = new byte[81920];
             long total = 0;
             int n;
-            while ((n = input.Read(buffer, 0, buffer.Length)) > 0)
+            while (true)
             {
+                cancellation.ThrowIfCancellationRequested();
+                n = input.Read(buffer, 0, buffer.Length);
+                cancellation.ThrowIfCancellationRequested();
+                if (n == 0) break;
                 if (n > maxBytes - total)
                     throw new InvalidDataException("Stream exceeds size limit.");
                 output.Write(buffer, 0, n);

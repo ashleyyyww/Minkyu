@@ -18,13 +18,16 @@ public sealed class LibraryItem
 
 public sealed class LibraryStore
 {
+    public const string ExpansionFileName = "main.637.com.prpr.musedash.obb";
+    public const string EmbeddedExpansionPath = "assets/" + ExpansionFileName;
     public const string GamePackage = "com.prpr.musedash";
     public const string Authority = "app.minkyu.manager.library";
     private static readonly object Gate = new();
+    private static readonly object MutationGate = new();
     private readonly string root;
     private string Index => Path.Combine(root, "library.json");
     public string ObjectDirectory => Path.Combine(root, "objects");
-    public string ExpansionPath => Path.Combine(root, "main.626.com.prpr.musedash.obb");
+    public string ExpansionPath => Path.Combine(root, ExpansionFileName);
     public string ExpansionHashPath => Path.Combine(root, "expansion.sha256");
     public string CatalogPath => Path.Combine(root, "launch-catalog.json");
     public string PreparedApk => Path.Combine(Path.GetDirectoryName(root)!, "prepared", "MuseDash-Minkyu.apk");
@@ -59,57 +62,96 @@ public sealed class LibraryStore
 
     public LibraryItem Import(Stream stream)
     {
-        var library = new AlbumLibrary(ObjectDirectory);
-        var path = library.Import(stream);
-        using var archive = MdmArchive.Open(path);
-        lock (Gate)
+        lock (MutationGate)
         {
             var items = Read();
-            var existing = items.FirstOrDefault(i => i.Id == archive.Id);
-            if (existing != null)
-                return existing;
-            var item = new LibraryItem
+            LibraryItem item = null!;
+            var alreadyListed = false;
+            var library = new AlbumLibrary(ObjectDirectory, new MdmReadOptions { KeepRawChartBytes = false });
+            var path = library.Import(stream, archive =>
             {
-                Id = archive.Id,
-                Name = archive.Metadata.Name,
-                Author = archive.Metadata.Author,
-                Difficulty = string.Join(" / ", archive.Metadata.Difficulties.Where(d => archive.Charts.ContainsKey(d.Key)).Select(d => d.Value)),
-                Bytes = new FileInfo(path).Length
-            };
-            items.Add(item);
-            Save(items);
+                var existing = items.FirstOrDefault(i => i.Id == archive.Id);
+                if (existing != null)
+                {
+                    item = existing;
+                    alreadyListed = true;
+                    return;
+                }
+                if (items.Count >= 256)
+                    throw new InvalidDataException("Your library can have up to 256 songs.");
+                item = new LibraryItem
+                {
+                    Id = archive.Id,
+                    Name = archive.Metadata.Name,
+                    Author = archive.Metadata.Author,
+                    Difficulty = string.Join(" / ", archive.Metadata.Difficulties.Where(d => archive.Charts.ContainsKey(d.Key)).Select(d => d.Value))
+                };
+            });
+            item.Bytes = new FileInfo(path).Length;
+            if (!alreadyListed)
+            {
+                items.Add(item);
+                Save(items);
+            }
             return item;
         }
     }
 
     public (LibraryItem Item, bool Moved) ImportAndMove(Func<Stream> openSource, Func<bool> deleteSource)
     {
-        LibraryItem item;
-        using (var source = openSource())
-            item = Import(source);
-        try
+        lock (MutationGate)
         {
-            using (var check = openSource())
-                if (!Convert.ToHexString(SHA256.HashData(check)).Equals(item.Id, StringComparison.OrdinalIgnoreCase))
-                    return (item, false);
-            return (item, deleteSource());
+            LibraryItem item;
+            using (var source = openSource())
+                item = Import(source);
+            try
+            {
+                using (var check = openSource())
+                    if (!MatchesSource(check, item)) return (item, false);
+                return (item, deleteSource());
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                return (item, false);
+            }
         }
-        catch (Exception ex)when (ex is not OutOfMemoryException)
+    }
+
+    private static bool MatchesSource(Stream source, LibraryItem item)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[128 * 1024];
+        long remaining = item.Bytes;
+        while (remaining > 0)
         {
-            return (item, false);
+            var count = source.Read(buffer, 0, (int)Math.Min(remaining, buffer.Length));
+            if (count == 0) return false;
+            hash.AppendData(buffer, 0, count);
+            remaining -= count;
         }
+        return source.ReadByte() == -1
+            && Convert.ToHexString(hash.GetHashAndReset()).Equals(item.Id, StringComparison.OrdinalIgnoreCase);
     }
 
     public void Remove(string id)
     {
-        lock (Gate)
+        lock (MutationGate)
         {
-            var items = Read();
+            var previous = Read();
             var file = ChartPath(id);
-            if (File.Exists(file))
-                File.Delete(file);
-            items.RemoveAll(i => i.Id == id);
+            var items = previous.Where(i => i.Id != id).ToList();
             Save(items);
+            try
+            {
+                // Preserve the song if publishing the updated index fails.
+                if (File.Exists(file)) File.Delete(file);
+            }
+            catch
+            {
+                // Keep a refused deletion visible in the library.
+                Save(previous);
+                throw;
+            }
         }
     }
 
@@ -120,16 +162,15 @@ public sealed class LibraryStore
         return Path.Combine(ObjectDirectory, id + ".mdm");
     }
 
-    public byte[]? Cover(LibraryItem item)
-    {
-        using var archive = MdmArchive.Open(ChartPath(item.Id));
-        return archive.CoverEntry == null ? null : archive.ReadAssetBytes(archive.CoverEntry, 32 * 1024 * 1024);
-    }
+    public byte[]? Cover(LibraryItem item, CancellationToken cancellation = default)
+        => MdmArchive.ReadCover(ChartPath(item.Id), 32 * 1024 * 1024, cancellation);
 
-    public string CreateCatalog()
+    public string CreateCatalog() => CreateCatalog(out _);
+
+    public string CreateCatalog(out List<LibraryItem> items)
     {
         var session = Guid.NewGuid().ToString("N");
-        var items = Read();
+        items = Read();
         if (items.Count > 256)
             throw new InvalidDataException("Your library can have up to 256 songs.");
         var catalog = new
@@ -144,23 +185,40 @@ public sealed class LibraryStore
         return session;
     }
 
-    public void ImportExpansion(Stream source, Action<string> progress)
+    public bool ImportBundledExpansion(ZipArchive apk, Action<string> progress, CancellationToken cancellation = default, Action<int>? percent = null)
+    {
+        var entry = apk.GetEntry(EmbeddedExpansionPath);
+        if (entry == null)
+            return false;
+        if (entry.Length <= 0 || entry.Length > 4L * 1024 * 1024 * 1024)
+            throw new InvalidDataException("Bundled game data has an invalid size.");
+        using var source = entry.Open();
+        ImportExpansion(source, progress, cancellation, total => percent?.Invoke((int)Math.Min(100, total * 100 / entry.Length)));
+        return true;
+    }
+
+    public void ImportExpansion(Stream source, Action<string> progress, CancellationToken cancellation = default, Action<long>? copied = null)
     {
         var pending = ExpansionPath + ".pending";
+        var pendingHash = ExpansionHashPath + ".pending";
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         try
         {
             using (var output = File.Create(pending))
             {
-                var buffer = new byte[1024 * 1024];
+                var buffer = new byte[128 * 1024];
                 long total = 0;
                 int count;
                 long report = 0;
                 while ((count = source.Read(buffer, 0, buffer.Length)) > 0)
                 {
+                    cancellation.ThrowIfCancellationRequested();
                     total += count;
                     if (total > 4L * 1024 * 1024 * 1024)
                         throw new InvalidDataException("Game data exceeds 4 GB.");
                     output.Write(buffer, 0, count);
+                    hash.AppendData(buffer, 0, count);
+                    copied?.Invoke(total);
                     if (total - report > 64 * 1024 * 1024)
                     {
                         report = total;
@@ -173,18 +231,20 @@ public sealed class LibraryStore
                 output.Flush(true);
             }
 
+            cancellation.ThrowIfCancellationRequested();
             using (var archive = ZipFile.OpenRead(pending))
                 if (!archive.Entries.Any(e => e.FullName.EndsWith(".bundle", StringComparison.OrdinalIgnoreCase)))
-                    throw new InvalidDataException("Select the Muse Dash main.626 OBB archive.");
-            using (var input = File.OpenRead(pending))
-                File.WriteAllText(ExpansionHashPath + ".pending", Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant());
+                    throw new InvalidDataException("Select the Muse Dash main.637 OBB archive.");
+            File.WriteAllText(pendingHash, Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant());
             File.Move(pending, ExpansionPath, true);
-            File.Move(ExpansionHashPath + ".pending", ExpansionHashPath, true);
+            File.Move(pendingHash, ExpansionHashPath, true);
         }
         finally
         {
             if (File.Exists(pending))
                 File.Delete(pending);
+            if (File.Exists(pendingHash))
+                File.Delete(pendingHash);
         }
     }
 }

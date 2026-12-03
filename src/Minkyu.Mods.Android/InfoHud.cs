@@ -12,10 +12,17 @@ internal static class InfoHud
 {
     private static readonly Dictionary<string, Font> fonts = new();
     private static readonly Dictionary<string, Text> labels = new();
+    private static readonly Dictionary<string, Vector2> offsets = new();
+    private static readonly Dictionary<string, string> texts = new();
     private static GameObject root;
     private static PnlBattle battle;
     private static bool loadingFonts;
     private static readonly Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Vector3> corners = new(4L);
+    private static Text cachedScore;
+    private static RectTransform cachedTitle;
+    private static RectTransform cachedPause;
+    private static Transform cachedOwner;
+    private static bool cached;
 
     internal static void LoadFonts()
     {
@@ -58,6 +65,8 @@ internal static class InfoHud
     internal static void Refresh()
     {
         if (root == null || battle == null) return;
+        offsets.Clear();
+        texts.Clear();
         root.SetActive(Mod.On("Info.Enabled") && Mod.Settings.Get<string>("Info.Layout") == "Info+");
         foreach (var field in InfoFields.All)
         {
@@ -84,6 +93,26 @@ internal static class InfoHud
     internal static void Position()
     {
         if (root == null || battle == null || !root.activeInHierarchy) return;
+        if (!cached || cachedOwner != battle.transform || cachedScore == null || cachedPause == null) Resolve();
+        var score = cachedScore;
+        var title = cachedTitle;
+        var scoreBounds = Bounds(score?.rectTransform);
+        var titleBounds = Bounds(title);
+        Place("ScoreRight", new Vector2(0, 1), new Vector2(0, .5f), scoreBounds.Right + new Vector2(18, score != null && score.rectTransform.rect.height < 1 ? -score.fontSize * .5f : 0), TextAnchor.MiddleLeft, true);
+        Place("ScoreBelow", new Vector2(0, 1), new Vector2(0, .5f), titleBounds.Right + new Vector2(18, 0), TextAnchor.MiddleLeft, true);
+        Place("UpperLeft", new Vector2(0, 1), new Vector2(0, 1), titleBounds.BottomLeft + new Vector2(0, -50), TextAnchor.UpperLeft, true);
+        var topRight = cachedPause == null ? new Vector2(-120, -25) : Bounds(cachedPause).Left + new Vector2(-25, 0);
+        Place("UpperRight", new Vector2(1, 1), new Vector2(1, 1), topRight, TextAnchor.UpperRight, cachedPause != null);
+        Place("LowerLeft", Vector2.zero, Vector2.zero, new Vector2(35, 45), TextAnchor.LowerLeft, false);
+        Place("LowerRight", new Vector2(1, 0), new Vector2(1, 0), new Vector2(-35, 45), TextAnchor.LowerRight, false);
+    }
+
+    private static void Resolve()
+    {
+        cachedOwner = battle.transform;
+        cachedScore = null;
+        cachedTitle = null;
+        cachedPause = null;
         var comp = battle.CurrentBattleUIComp;
         var score = comp?.scoreValue?.GetComponentsInChildren<Text>(true)
             .FirstOrDefault(t => t.gameObject.activeInHierarchy && !t.transform.IsChildOf(root.transform));
@@ -97,16 +126,10 @@ internal static class InfoHud
             if (graphic != null) title = graphic.transform;
         }
         if (title == null || !title.gameObject.activeInHierarchy) title = score?.transform;
-        var scoreBounds = Bounds(score?.rectTransform);
-        var titleBounds = Bounds(title?.TryCast<RectTransform>());
-        Place("ScoreRight", new Vector2(0, 1), new Vector2(0, .5f), scoreBounds.Right + new Vector2(18, score != null && score.rectTransform.rect.height < 1 ? -score.fontSize * .5f : 0), TextAnchor.MiddleLeft, true);
-        Place("ScoreBelow", new Vector2(0, 1), new Vector2(0, .5f), titleBounds.Right + new Vector2(18, 0), TextAnchor.MiddleLeft, true);
-        Place("UpperLeft", new Vector2(0, 1), new Vector2(0, 1), titleBounds.BottomLeft + new Vector2(0, -50), TextAnchor.UpperLeft, true);
-        var pause = compRoot?.Find("Up/BtnPause")?.TryCast<RectTransform>();
-        var topRight = pause == null ? new Vector2(-120, -25) : Bounds(pause).Left + new Vector2(-25, 0);
-        Place("UpperRight", new Vector2(1, 1), new Vector2(1, 1), topRight, TextAnchor.UpperRight, pause != null);
-        Place("LowerLeft", Vector2.zero, Vector2.zero, new Vector2(35, 45), TextAnchor.LowerLeft, false);
-        Place("LowerRight", new Vector2(1, 0), new Vector2(1, 0), new Vector2(-35, 45), TextAnchor.LowerRight, false);
+        cachedScore = score;
+        cachedTitle = title?.TryCast<RectTransform>();
+        cachedPause = compRoot?.Find("Up/BtnPause")?.TryCast<RectTransform>();
+        cached = true;
     }
 
     private static (Vector2 Left, Vector2 Right, Vector2 BottomLeft) Bounds(RectTransform rect)
@@ -127,10 +150,18 @@ internal static class InfoHud
         rect.anchorMin = rect.anchorMax = local ? new Vector2(.5f, .5f) : anchor;
         rect.pivot = pivot;
         rect.sizeDelta = new Vector2(id == "UpperRight" ? 600 : 900, 160);
-        var key = "Info.Field." + id + ".";
-        rect.anchoredPosition = position + new Vector2(Mod.Settings.Get<int>(key + "OffsetX"), Mod.Settings.Get<int>(key + "OffsetY"));
+        rect.anchoredPosition = position + offsetFor(id);
         rect.localScale = Vector3.one;
         text.alignment = alignment;
+    }
+
+    private static Vector2 offsetFor(string id)
+    {
+        if (offsets.TryGetValue(id, out var offset)) return offset;
+        var key = "Info.Field." + id + ".";
+        offset = new Vector2(Mod.Settings.Get<int>(key + "OffsetX"), Mod.Settings.Get<int>(key + "OffsetY"));
+        offsets[id] = offset;
+        return offset;
     }
 
     internal static void Update(Dictionary<string, string> values)
@@ -139,10 +170,18 @@ internal static class InfoHud
         Position();
         foreach (var field in InfoFields.All)
         {
-            var text = Mod.Settings.Get<string>("Info.Field." + field.Id + ".Text");
+            var text = textFor(field.Id);
             foreach (var value in values) text = text.Replace("{" + value.Key + "}", value.Value, StringComparison.OrdinalIgnoreCase);
             labels[field.Id].text = text.Replace("\\n", "\n").Trim().Trim('/').Trim();
         }
+    }
+
+    private static string textFor(string id)
+    {
+        if (texts.TryGetValue(id, out var cachedText)) return cachedText;
+        cachedText = Mod.Settings.Get<string>("Info.Field." + id + ".Text");
+        texts[id] = cachedText;
+        return cachedText;
     }
 
     internal static Color ColorFor(string name) => name switch
@@ -157,5 +196,12 @@ internal static class InfoHud
         root = null;
         battle = null;
         labels.Clear();
+        offsets.Clear();
+        texts.Clear();
+        cachedScore = null;
+        cachedTitle = null;
+        cachedPause = null;
+        cachedOwner = null;
+        cached = false;
     }
 }

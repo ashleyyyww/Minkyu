@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+<ItemGroup>
+<ProjectReference Include="../../src/CustomAlbums.Core/CustomAlbums.Core.csproj" />
+<PackageReference Include="Portable.BouncyCastle" Version="1.9.0" />
+<Compile Include="../../src/Minkyu.Android/ApkPreparation.cs" Link="ApkPreparation.cs" />
+<Compile Include="../../src/Minkyu.Android/LibraryStore.cs" Link="LibraryStore.cs" />
+<Compile Include="../../references/LemonLoaderInstaller/Core/Utilities/Axml/*.cs" />
+<Compile Include="../../references/LemonLoaderInstaller/Core/Utilities/Signing/*.cs" />
+<Compile Include="../../references/LemonLoaderInstaller/Core/IPatchLogger.cs" />
+</ItemGroup></Project>

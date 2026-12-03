@@ -12,7 +12,7 @@ namespace Minkyu.Mods;
 internal static class CustomLeaderboards
 {
     internal static bool MenuClosing { get; set; }
-    private static readonly Dictionary<string, (DateTime At, string Json)> cache = new();
+    private static readonly Dictionary<string, (DateTime At, string Json, int[] Scores)> cache = new();
     private static PnlRank panel;
     private static string selectedUid, originalStatus;
     private static UnityWebRequest request;
@@ -50,7 +50,7 @@ internal static class CustomLeaderboards
         }
         if (cache.TryGetValue(hash, out var cached) && DateTime.UtcNow - cached.At < TimeSpan.FromMinutes(2))
         {
-            Apply(uid, cached.Json);
+            Apply(uid, hash, cached.Json, cached.Scores);
             return;
         }
         Status("Loading MDMC leaderboard...");
@@ -98,8 +98,9 @@ internal static class CustomLeaderboards
             var rows = LeaderboardResponse.Read(finished.downloadHandler.text);
             var json = rows.ToString(Formatting.None);
             if (cache.Count >= 16) cache.Remove(cache.OrderBy(c => c.Value.At).First().Key);
-            cache[requestedHash] = (DateTime.UtcNow, json);
-            Apply(requestedUid, json);
+            var scores = rows.Select(row => row["play"].Value<int>("score")).ToArray();
+            Apply(requestedUid, requestedHash, json, scores);
+            cache[requestedHash] = (DateTime.UtcNow, json, scores);
         }
         catch (Exception ex)
         {
@@ -109,13 +110,11 @@ internal static class CustomLeaderboards
         finally { finished.Dispose(); }
     }
 
-    private static void Apply(string uid, string json)
+    private static void Apply(string uid, string hash, string json, int[] scores)
     {
         var rows = NativeArray.Parse(json);
         panel.m_Ranks[uid] = rows;
-        var separator = uid.LastIndexOf('_');
-        var hash = CustomAlbums.Android.Mod.GetChartHash(uid[..separator], int.Parse(uid[(separator + 1)..]));
-        RankPreview.Cache.Store("mdmc:" + hash, Newtonsoft.Json.Linq.JArray.Parse(json).Select(row => row["play"].Value<int>("score")));
+        RankPreview.Cache.Store("mdmc:" + hash, scores);
         panel.m_SelfRank[uid] = NativeObject.Parse("{\"detail\":null,\"order\":null}");
         RestoreStatus();
         panel.UIRefresh(uid);

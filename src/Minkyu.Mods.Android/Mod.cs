@@ -21,7 +21,13 @@ public sealed class Mod : MelonMod
             Settings = new ModSettings(path);
         }
         CustomAlbums.Android.Mod.DialogueEnabled = On("Media.Dialogue");
-        Settings.Changed += () => { CustomAlbums.Android.Mod.DialogueEnabled = On("Media.Dialogue"); InfoOverlay.RefreshSettings(); ScoreboardCharacters.RefreshSettings(); CustomLeaderboards.RefreshSettings(); };
+        Settings.Changed += () =>
+        {
+            CustomAlbums.Android.Mod.DialogueEnabled = On("Media.Dialogue");
+            Guard(InfoOverlay.RefreshSettings);
+            Guard(ScoreboardCharacters.RefreshSettings);
+            Guard(CustomLeaderboards.RefreshSettings);
+        };
         Log.Msg("Minkyu settings loaded");
     }
     public override void OnUpdate()
@@ -30,6 +36,8 @@ public sealed class Mod : MelonMod
         InfoOverlay.Tick();
         Guard(CustomLeaderboards.Tick);
         Guard(ScoreboardCharacters.Tick);
+        Guard(ScoreboardLoadout.Tick);
+        Guard(RandomSelection.Tick);
         Guard(ChartVideo.Tick);
     }
     internal static bool On(string key) => Settings?.Get<bool>(key) == true;

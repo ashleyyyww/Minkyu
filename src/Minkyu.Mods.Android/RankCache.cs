@@ -32,11 +32,11 @@ internal sealed record ScoreboardEntry(int Character, int Elfin, int Score)
         if (row is not JObject) return null;
         var play = row["play"] as JObject ?? row["detail"] as JObject;
         if (play == null) return null;
-        if (!int.TryParse(play.Value<string>("character_uid"), out var role) || role < 0) return null;
-        // Phantom Thief Rin's copied skill comes from a separate API field.
-        if (role == 36 && int.TryParse(play.Value<string>("character_skill_uid"), out var skill) && skill >= 0) role = skill;
-        var elfin = int.TryParse(play.Value<string>("elfin_uid"), out var value) ? value : -1;
-        var score = int.TryParse(play.Value<string>("score"), out var points) ? points : 0;
+        if (!int.TryParse(Scalar(play["character_uid"]), out var role) || role < 0) return null;
+        // Keep the character ID when a skill is copied.
+        var elfin = int.TryParse(Scalar(play["elfin_uid"]), out var value) && value >= -1 ? value : -1;
+        var score = int.TryParse(Scalar(play["score"]), out var points) ? points : 0;
         return new(role, elfin, score);
     }
+    private static string Scalar(JToken value) => value is JValue ? value.ToString() : null;
 }

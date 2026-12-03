@@ -93,6 +93,8 @@ internal sealed class ModSettings
         new("Effects.Progress", "Interface", "Hide progress bar", false)
     }.Concat(InfoFields.Settings()).ToArray();
 
+    private static readonly Dictionary<string, Setting> ByKey = Definitions.ToDictionary(s => s.Key, StringComparer.Ordinal);
+    private static readonly Dictionary<string, JToken> Defaults = Definitions.ToDictionary(s => s.Key, s => JToken.FromObject(s.Default), StringComparer.Ordinal);
     private readonly string path;
     private JObject values = new();
     internal event Action Changed;
@@ -112,14 +114,15 @@ internal sealed class ModSettings
     }
     internal T Get<T>(string key)
     {
-        var setting = Definitions.Single(s => s.Key == key);
-        return (values[key] ?? JToken.FromObject(setting.Default)).Value<T>();
+        return (values[key] ?? Defaults[key]).Value<T>();
     }
     internal void Set(string key, JToken value)
     {
-        var setting = Definitions.Single(s => s.Key == key);
+        var setting = ByKey[key];
+        var validated = setting.Validate(value);
+        if (JToken.DeepEquals(values[key] ?? Defaults[key], validated)) return;
         var updated = (JObject)values.DeepClone();
-        updated[key] = setting.Validate(value);
+        updated[key] = validated;
         var directory = Path.GetDirectoryName(Path.GetFullPath(path));
         Directory.CreateDirectory(directory);
         var pending = path + ".pending";

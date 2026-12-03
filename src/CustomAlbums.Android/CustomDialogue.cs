@@ -23,11 +23,8 @@ internal static class CustomDialogue
         try
         {
             Newtonsoft.Json.Linq.JObject dialogue;
-            lock (album.Archive)
-            {
-                album.CheckUnchanged();
-                dialogue = ChartMedia.ReadDialogue(album.Archive, difficulty);
-            }
+            using (var archive = CustomAlbums.Core.MdmArchive.Open(album.Path))
+                dialogue = ChartMedia.ReadDialogue(archive, difficulty);
             if (dialogue == null) return;
             version2 = dialogue.Value<int?>("version") == 2;
             dialogue.Remove("version");

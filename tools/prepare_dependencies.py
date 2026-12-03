@@ -37,3 +37,12 @@ if hashlib.sha256(reference.read_bytes()).hexdigest() != lock["referenceBundleSh
     raise ValueError("Reference bundle hash mismatch")
 with zipfile.ZipFile(reference) as archive:
     archive.extractall(root / "artifacts/interop-device/Il2CppAssemblies")
+
+# Pre-generated Android wrappers contain native-call bindings, not game implementations.
+bindings = lock["androidBindings"]
+source = root / bindings["path"]
+if hashlib.sha256(source.read_bytes()).hexdigest() != bindings["sha256"]:
+    raise ValueError("Android binding bundle hash mismatch")
+with zipfile.ZipFile(source) as archive:
+    archive.extractall(root / "build/android-bindings-637")
+print("Verified Android 6.9.0 binding bundle")

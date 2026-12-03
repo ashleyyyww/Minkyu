@@ -25,24 +25,32 @@ namespace CustomAlbums.Core
         public ChartRecords(string path)
         {
             this.path = Path.GetFullPath(path);
-            if (File.Exists(path) && new FileInfo(path).Length > 8 * 1024 * 1024)
+            if (File.Exists(this.path) && new FileInfo(this.path).Length > 8 * 1024 * 1024)
                 throw new InvalidDataException("Chart records file is too large");
-            records = File.Exists(path)
-                ? JsonConvert.DeserializeObject<Dictionary<string, ChartRecord>>(File.ReadAllText(path))
-                    ?? throw new InvalidDataException("Chart records file is empty")
-                : new Dictionary<string, ChartRecord>(StringComparer.Ordinal);
-            foreach (var pair in records)
+            records = new Dictionary<string, ChartRecord>(StringComparer.OrdinalIgnoreCase);
+            if (!File.Exists(this.path)) return;
+            Dictionary<string, ChartRecord> loaded;
+            var serializer = JsonSerializer.CreateDefault();
+            serializer.CheckAdditionalContent = true;
+            using (var file = File.OpenText(this.path))
+            using (var reader = new JsonTextReader(file))
+                loaded = serializer.Deserialize<Dictionary<string, ChartRecord>>(reader)
+                    ?? throw new InvalidDataException("Chart records file is empty");
+            foreach (var pair in loaded)
             {
-                Validate(pair.Key, pair.Value.Score, pair.Value.Accuracy);
-                if (pair.Value.Combo < 0 || pair.Value.Evaluate < 0 || pair.Value.Evaluate > 6 || pair.Value.Clears < 0)
+                var record = pair.Value;
+                if (record == null || record.Combo < 0 || record.Evaluate < 0 || record.Evaluate > 6 ||
+                    record.Clears < 0 || records.ContainsKey(pair.Key))
                     throw new InvalidDataException("Invalid chart record");
+                Validate(pair.Key, record.Score, record.Accuracy);
+                records.Add(pair.Key, record);
             }
         }
 
         public ChartRecord? Get(string hash)
         {
             Validate(hash, 0, 0);
-            if (!records.TryGetValue(hash.ToLowerInvariant(), out var record)) return null;
+            if (!records.TryGetValue(hash, out var record)) return null;
             return Copy(record);
         }
 
@@ -59,7 +67,7 @@ namespace CustomAlbums.Core
         {
             Validate(hash, score, accuracy);
             hash = hash.ToLowerInvariant();
-            var updated = new Dictionary<string, ChartRecord>(records, StringComparer.Ordinal);
+            var updated = new Dictionary<string, ChartRecord>(records, records.Comparer);
             var record = Get(hash) ?? new ChartRecord();
             record.Score = Math.Max(record.Score, score);
             record.Accuracy = Math.Max(record.Accuracy, accuracy);
@@ -74,8 +82,9 @@ namespace CustomAlbums.Core
             {
                 using (var file = new FileStream(pending, FileMode.Create, FileAccess.Write, FileShare.None))
                 {
-                    var bytes = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(updated, Formatting.Indented));
-                    file.Write(bytes, 0, bytes.Length);
+                    using (var text = new StreamWriter(file, new UTF8Encoding(false), 4096, true))
+                    using (var writer = new JsonTextWriter(text) { Formatting = Formatting.Indented })
+                        JsonSerializer.CreateDefault().Serialize(writer, updated);
                     file.Flush(true);
                 }
                 if (File.Exists(path)) File.Replace(pending, path, null);

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
@@ -29,12 +30,13 @@ internal static class ApkPreparation
     }
 
     private const string Package = "com.prpr.musedash";
-    private const int VersionCode = 626;
+    private const int VersionCode = 637;
     private const string Il2CppPath = "lib/arm64-v8a/libil2cpp.so";
     private const string MetadataPath = "assets/bin/Data/Managed/Metadata/global-metadata.dat";
-    private const string BootstrapPath = "assets/minkyu-bootstrap.dex";
-    private const string Il2CppSha = "e9713ee0a96778e0e24243b7bfac67302bf351ae6e246f5d821e58c41759e2f3";
-    private const string MetadataSha = "fa49bf33f529c28d159e16c29bbf2daeef3585dc533e0b4628dd9b9f62a251fd";
+    private const string Il2CppSha = "745f9bb6cc1337555d1c90b07af797469aa0cd23a63a182f90f6d5a4aaa9079f";
+    private const string MetadataSha = "11927e0e546f7dbe35609d5eee0809e72ebd7054bf6b7de2caf88dab978b6673";
+    private const string EmbeddedExpansion = LibraryStore.EmbeddedExpansionPath;
+    private const long MaxSourceBytes = 4L * 1024 * 1024 * 1024;
     private const long MaxEntryBytes = 512L * 1024 * 1024;
     private const long MaxArchiveBytes = 2L * 1024 * 1024 * 1024 - 1;
     private static readonly Uri AndroidNamespace = new("http://schemas.android.com/apk/res/android");
@@ -48,7 +50,7 @@ internal static class ApkPreparation
         "lib/arm64-v8a/libssl.so",
         "lib/arm64-v8a/libunity.so"
     };
-    internal static async Task<string> PrepareAsync(global::Android.Content.Context context, string sourceApk, Action<string> log, CancellationToken cancellation = default)
+    internal static async Task<string> PrepareAsync(global::Android.Content.Context context, string sourceApk, Action<string> log, CancellationToken cancellation = default, Action<int>? progress = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(log);
@@ -57,7 +59,7 @@ internal static class ApkPreparation
         await PreparationLock.WaitAsync(cancellation).ConfigureAwait(false);
         try
         {
-            return await Task.Run(() => Prepare(app, files, sourceApk, log, cancellation), cancellation).ConfigureAwait(false);
+            return await Task.Run(() => Prepare(app, files, sourceApk, log, cancellation, progress), cancellation).ConfigureAwait(false);
         }
         finally
         {
@@ -65,7 +67,7 @@ internal static class ApkPreparation
         }
     }
 
-    private static string Prepare(global::Android.Content.Context context, string files, string sourceApk, Action<string> log, CancellationToken cancellation)
+    private static string Prepare(global::Android.Content.Context context, string files, string sourceApk, Action<string> log, CancellationToken cancellation, Action<int>? progress)
     {
         cancellation.ThrowIfCancellationRequested();
         var source = Path.GetFullPath(sourceApk);
@@ -75,12 +77,13 @@ internal static class ApkPreparation
             throw new InvalidOperationException("Select the supplied game APK, not the prepared output.");
         if (!File.Exists(source))
             throw new FileNotFoundException("Select a readable, standalone Muse Dash APK.", source);
-        if (new FileInfo(source).Length > MaxArchiveBytes)
+        if (new FileInfo(source).Length > MaxSourceBytes)
             throw new InvalidDataException("APK exceeds this signer's supported size.");
         var temporaryRoot = Path.Combine(files, "preparation", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(temporaryRoot);
         try
         {
+            progress?.Invoke(15);
             log("Checking the supplied APK and the local loader payload...");
             var payloadPath = Path.Combine(temporaryRoot, "loader-payload.zip");
             using (var asset = context.Assets!.Open("loader-payload.zip"))
@@ -90,6 +93,7 @@ internal static class ApkPreparation
             using (var asset = context.Assets!.Open("loader-payload.json"))
                 description = ReadPayload(asset, cancellation);
             var unsigned = Path.Combine(temporaryRoot, "prepared.apk");
+            var loaderDex = "classes5.dex";
             using (var sourceFile = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
             using (var original = new ZipArchive(sourceFile, ZipArchiveMode.Read))
             using (var payload = ZipFile.OpenRead(payloadPath))
@@ -97,7 +101,25 @@ internal static class ApkPreparation
                 var sourceEntries = IndexEntries(original, "source APK");
                 var payloadEntries = IndexEntries(payload, "loader payload");
                 ValidatePayloadEntries(description, payloadEntries);
-                var manifest = ValidateSource(sourceEntries, log, cancellation);
+                var manifest = ValidateSource(sourceEntries, log, cancellation, out var repairCore);
+                using var compatibility = repairCore ? OpenCompatibility(context, temporaryRoot, cancellation) : null;
+                if (compatibility != null)
+                {
+                    var verified = IndexEntries(compatibility, "compatibility files");
+                    VerifyMember(verified, Il2CppPath, Il2CppSha, cancellation);
+                    VerifyMember(verified, MetadataPath, MetadataSha, cancellation);
+                    sourceEntries[Il2CppPath] = verified[Il2CppPath];
+                    sourceEntries[MetadataPath] = verified[MetadataPath];
+                    log("Restored verified 6.9.0 game files for this APK.");
+                }
+                loaderDex = SelectLoaderDexPath(sourceEntries.Keys);
+                var contentBytes = CopiedSourceBytes(sourceEntries, description, loaderDex);
+                if (sourceEntries.ContainsKey(EmbeddedExpansion))
+                {
+                    log("Extracting bundled game data...");
+                    new LibraryStore(context).ImportBundledExpansion(original, log, cancellation, p => progress?.Invoke(20 + p * 35 / 100));
+                }
+                progress?.Invoke(55);
                 PatchManifest(manifest);
                 cancellation.ThrowIfCancellationRequested();
                 log("Copying game files and adding the verified loader (source APK stays unchanged)...");
@@ -105,42 +127,47 @@ internal static class ApkPreparation
                 using (var output = new ZipArchive(outputFile, ZipArchiveMode.Create))
                 {
                     long total = 0;
+                    long completed = 0;
+                    void Copied(long bytes) => progress?.Invoke(55 + (int)((completed + bytes) * 30 / Math.Max(1, contentBytes)));
                     foreach (var entry in sourceEntries.Values)
                     {
                         cancellation.ThrowIfCancellationRequested();
-                        if (entry.FullName.EndsWith('/') || IsSignature(entry.FullName) || entry.FullName == "AndroidManifest.xml" || description.Files.ContainsKey(entry.FullName))
+                        if (!ShouldCopySource(entry.FullName, description, loaderDex))
                             continue;
                         total = CheckedTotal(total, entry.Length);
                         using var input = entry.Open();
-                        // Android needs the resource table uncompressed and aligned to 4 bytes.
+                        // Android requires an uncompressed, four-byte-aligned resource table.
                         var compression = entry.FullName == "resources.arsc" ? CompressionLevel.NoCompression : CompressionLevel.Optimal;
                         using var target = output.CreateEntry(entry.FullName, compression).Open();
-                        var copied = CopyChecked(input, target, entry.Length, null, cancellation);
+                        var copied = CopyChecked(input, target, entry.Length, null, cancellation, Copied);
+                        completed += copied;
                         if (copied != entry.Length)
                             throw new InvalidDataException("Incomplete source APK member: " + entry.FullName);
                     }
 
                     using (var target = output.CreateEntry("AndroidManifest.xml", CompressionLevel.Optimal).Open())
                         AxmlSaver.SaveDocument(target, manifest);
-                    foreach (var file in description.Files.Values.OrderBy(f => f.Path, StringComparer.Ordinal))
+                    foreach (var file in description.Files.Values.OrderBy(f => f.Path, StringComparer.Ordinal).ToArray())
                     {
                         cancellation.ThrowIfCancellationRequested();
                         total = CheckedTotal(total, file.Size);
+                        if (file.Path == "assets/lemon_patch_date.txt")
+                        {
+                            VerifyMember(payloadEntries, file.Path, file.Sha256, cancellation);
+                            var stamp = Encoding.UTF8.GetBytes(DateTimeOffset.UtcNow.ToString("O"));
+                            using var marker = output.CreateEntry(file.Path == "classes5.dex" ? loaderDex : file.Path, CompressionLevel.Optimal).Open();
+                            marker.Write(stamp);
+                            description.Files[file.Path] = new PayloadFile(file.Path, Hex(SHA256.HashData(stamp)), stamp.Length);
+                            continue;
+                        }
                         using var input = payloadEntries[file.Path].Open();
-                        using var target = output.CreateEntry(file.Path, CompressionLevel.Optimal).Open();
+                        using var target = output.CreateEntry(file.Path == "classes5.dex" ? loaderDex : file.Path, CompressionLevel.Optimal).Open();
                         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-                        var copied = CopyChecked(input, target, file.Size, hash, cancellation);
+                        var copied = CopyChecked(input, target, file.Size, hash, cancellation, Copied);
+                        completed += copied;
                         if (copied != file.Size || Hex(hash.GetHashAndReset()) != file.Sha256)
                             throw new InvalidDataException("Loader payload integrity check failed: " + file.Path);
                     }
-                    var bootstrap = description.Files[BootstrapPath];
-                    total = CheckedTotal(total, bootstrap.Size);
-                    using var bootstrapInput = payloadEntries[BootstrapPath].Open();
-                    using var bootstrapOutput = output.CreateEntry(BootstrapDexPath(sourceEntries), CompressionLevel.Optimal).Open();
-                    using var bootstrapHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-                    if (CopyChecked(bootstrapInput, bootstrapOutput, bootstrap.Size, bootstrapHash, cancellation) != bootstrap.Size
-                        || Hex(bootstrapHash.GetHashAndReset()) != bootstrap.Sha256)
-                        throw new InvalidDataException("Game bootstrap integrity check failed.");
                 }
             }
 
@@ -148,9 +175,11 @@ internal static class ApkPreparation
             var key = ReadOrCreateSigningKey(Path.Combine(files, "patch-key.pem"), log);
             cancellation.ThrowIfCancellationRequested();
             log("Signing with this manager installation's private key. Signing finishes before cancellation is applied.");
-            new APKSigner(key, new PatchLogger(log)).Sign(unsigned);
+            progress?.Invoke(88);
+            new APKSigner(key, new PatchLogger(message => { log(message); if (message.Contains("Signing with V2", StringComparison.Ordinal)) progress?.Invoke(92); })).Sign(unsigned);
             cancellation.ThrowIfCancellationRequested();
-            VerifyPreparedEntries(unsigned, description, cancellation);
+            progress?.Invoke(96);
+            VerifyPreparedEntries(unsigned, description, cancellation, loaderDex);
             Directory.CreateDirectory(prepared);
             File.Move(unsigned, destination, true);
             using (var asset = context.Assets!.Open("loader-payload.json"))
@@ -161,6 +190,7 @@ internal static class ApkPreparation
             }
 
             log("Prepared Muse Dash locally. Its signing certificate differs from the supplied game; Android may require backing up and removing the installed copy before installation.");
+            progress?.Invoke(100);
             return destination;
         }
         finally
@@ -199,7 +229,7 @@ internal static class ApkPreparation
             RequireUniqueFields(item);
             var path = item.GetProperty("path").GetString() ?? throw new InvalidDataException("Missing loader payload path.");
             ValidateEntryPath(path);
-            if (!(path.StartsWith("assets/MelonLoader/", StringComparison.Ordinal) || path.StartsWith("assets/dotnet/", StringComparison.Ordinal) || path.StartsWith("assets/copyToBase/", StringComparison.Ordinal) || path == "assets/lemon_patch_date.txt" || path == BootstrapPath || NativeOverrides.Contains(path)))
+            if (!(path == "classes5.dex" || path.StartsWith("assets/minkyu/", StringComparison.Ordinal) || path.StartsWith("assets/MelonLoader/", StringComparison.Ordinal) || path.StartsWith("assets/dotnet/", StringComparison.Ordinal) || path.StartsWith("assets/copyToBase/", StringComparison.Ordinal) || path == "assets/lemon_patch_date.txt" || NativeOverrides.Contains(path)))
                 throw new InvalidDataException("Loader payload may not replace game content: " + path);
             var size = item.GetProperty("size").GetInt64();
             if (size < 0 || size > MaxEntryBytes)
@@ -209,7 +239,7 @@ internal static class ApkPreparation
                 throw new InvalidDataException("Duplicate loader payload path: " + path);
         }
 
-        foreach (var required in NativeOverrides.Concat(new[] { "assets/MelonLoader/net8/MelonLoader.dll", "assets/copyToBase/Mods/CustomAlbums.Android.dll", BootstrapPath }))
+        foreach (var required in NativeOverrides.Concat(new[] { "assets/MelonLoader/net8/MelonLoader.dll", "assets/copyToBase/Mods/CustomAlbums.Android.dll" }))
             if (!files.ContainsKey(required))
                 throw new InvalidDataException("Loader payload is incomplete: " + required);
         return new Payload(files);
@@ -224,15 +254,44 @@ internal static class ApkPreparation
         foreach (var entry in archive.Entries)
         {
             ValidateEntryPath(entry.FullName);
-            if (entry.Length > MaxEntryBytes)
+            if (entry.Length > (label == "source APK" && entry.FullName == EmbeddedExpansion ? MaxSourceBytes : MaxEntryBytes))
                 throw new InvalidDataException(label + " contains an oversized member.");
-            total = CheckedTotal(total, entry.Length);
+            if (label != "source APK" || entry.FullName != EmbeddedExpansion)
+                total = CheckedTotal(total, entry.Length);
             if (!entries.TryAdd(entry.FullName, entry))
                 throw new InvalidDataException(label + " contains duplicate ZIP members.");
         }
 
         return entries;
     }
+
+    internal static string SelectLoaderDexPath(IEnumerable<string> sourcePaths)
+    {
+        var paths = new HashSet<string>(sourcePaths, StringComparer.OrdinalIgnoreCase);
+        for (var index = 5; index <= 20001; index++)
+        {
+            var path = "classes" + index + ".dex";
+            if (!paths.Contains(path)) return path;
+        }
+        throw new InvalidDataException("The APK has too many DEX files.");
+    }
+
+    private static long CopiedSourceBytes(Dictionary<string, ZipArchiveEntry> entries, Payload payload, string loaderDex)
+    {
+        long total = 0;
+        foreach (var entry in entries.Values)
+        {
+            if (ShouldCopySource(entry.FullName, payload, loaderDex))
+                total = CheckedTotal(total, entry.Length);
+        }
+        foreach (var file in payload.Files.Values)
+            total = CheckedTotal(total, file.Size);
+        return total;
+    }
+
+    private static bool ShouldCopySource(string path, Payload payload, string loaderDex)
+        => path != EmbeddedExpansion && !path.EndsWith('/') && !IsSignature(path) && path != "AndroidManifest.xml" &&
+            (!payload.Files.ContainsKey(path) || (path == "classes5.dex" && loaderDex != "classes5.dex"));
 
     private static void ValidatePayloadEntries(Payload payload, Dictionary<string, ZipArchiveEntry> entries)
     {
@@ -244,8 +303,9 @@ internal static class ApkPreparation
                 throw new InvalidDataException("Unexpected loader payload ZIP member: " + file.FullName);
     }
 
-    private static AxmlElement ValidateSource(Dictionary<string, ZipArchiveEntry> entries, Action<string> log, CancellationToken cancellation)
+    private static AxmlElement ValidateSource(Dictionary<string, ZipArchiveEntry> entries, Action<string> log, CancellationToken cancellation, out bool repairCore)
     {
+        repairCore = false;
         if (entries.Keys.Any(path => path.StartsWith("assets/MelonLoader/", StringComparison.OrdinalIgnoreCase) || path.StartsWith("assets/dotnet/", StringComparison.OrdinalIgnoreCase) || path.StartsWith("assets/copyToBase/", StringComparison.OrdinalIgnoreCase) || path.Equals("assets/lemon_patch_date.txt", StringComparison.OrdinalIgnoreCase) || path.Equals("lib/arm64-v8a/libBootstrap.so", StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException("This APK already contains a mod loader. Select the supplied APK before Minkyu/LemonLoader patching.");
         if (!entries.TryGetValue("AndroidManifest.xml", out var manifestEntry))
@@ -260,17 +320,36 @@ internal static class ApkPreparation
         if (manifest.Name != "manifest")
             throw new InvalidDataException("Invalid Android manifest root.");
         if (manifest.Attributes.Any(a => a.Name is "split" or "isFeatureSplit" or "requiredSplitTypes") || manifest.Children.Any(e => e.Name == "uses-split") || manifest.Children.Where(e => e.Name == "application").Any(e => e.Attributes.Any(a => a.Name == "isSplitRequired" && a.Value is true) || e.Children.Any(child => child.Name == "meta-data" && child.Attributes.Any(a => a.Name == "name" && a.Value as string == "com.android.vending.splits.required") && child.Attributes.Any(a => a.Name == "value" && a.Value is true))))
-            throw new InvalidDataException("Split APKs are not supported. Supply the complete standalone Muse Dash 6.7.0 build 626 APK.");
+            throw new InvalidDataException("Split APKs are not supported. Supply the complete standalone Muse Dash 6.9.0 build 637 APK.");
         var package = manifest.Attributes.SingleOrDefault(a => a.Name == "package" && a.Namespace == null)?.Value as string;
         var version = manifest.Attributes.SingleOrDefault(a => a.Name == "versionCode" && a.Namespace == AndroidNamespace)?.Value;
-        if (package != Package || version is not int code || code != VersionCode)
-            throw new InvalidDataException("Only Muse Dash com.prpr.musedash 6.7.0 (build 626) is supported by this patch.");
+        var versionName = manifest.Attributes.SingleOrDefault(a => a.Name == "versionName" && a.Namespace == AndroidNamespace)?.Value as string;
+        if (package != Package || version is not int code || (code != VersionCode && versionName != "6.9.0"))
+            throw new InvalidDataException("Only Muse Dash com.prpr.musedash 6.9.0 is supported by this patch.");
+        if (code != VersionCode)
+            manifest.Attributes.Single(a => a.Name == "versionCode" && a.Namespace == AndroidNamespace).Value = VersionCode;
         if (!entries.ContainsKey(Il2CppPath))
-            throw new InvalidDataException("The APK has no ARM64 game library. Split/base-only APKs are unsupported; supply the complete standalone build 626 APK.");
-        VerifyMember(entries, Il2CppPath, Il2CppSha, cancellation);
-        VerifyMember(entries, MetadataPath, MetadataSha, cancellation);
-        log("Confirmed package, build 626, ARM64 IL2CPP, and matching game metadata.");
+            throw new InvalidDataException("The APK has no ARM64 game library. Split/base-only APKs are unsupported; supply the complete standalone build 637 APK.");
+        try
+        {
+            VerifyMember(entries, Il2CppPath, Il2CppSha, cancellation);
+            VerifyMember(entries, MetadataPath, MetadataSha, cancellation);
+        }
+        catch (InvalidDataException ex) when (versionName == "6.9.0" && ex.Message.StartsWith("Unsupported or damaged APK member:", StringComparison.Ordinal))
+        {
+            repairCore = true;
+        }
+        log(repairCore ? "Preparing compatibility files for this 6.9.0 APK." : "Confirmed matching 6.9.0 game files.");
         return manifest;
+    }
+
+    private static ZipArchive OpenCompatibility(global::Android.Content.Context context, string temporaryRoot, CancellationToken cancellation)
+    {
+        var path = Path.Combine(temporaryRoot, "compatibility-637.zip");
+        using (var input = context.Assets!.Open("compatibility-637.zip"))
+        using (var output = File.Create(path))
+            CopyChecked(input, output, 128L * 1024 * 1024, null, cancellation);
+        return ZipFile.OpenRead(path);
     }
 
     private static void PatchManifest(AxmlElement manifest)
@@ -292,6 +371,16 @@ internal static class ApkPreparation
         }
 
         var application = manifest.Children.Single(e => e.Name == "application");
+        var launcher = application.Children.Single(e => e.Name == "activity" && e.Attributes.Any(a => a.Name == "name" && a.Value as string == "com.unity3d.player.UnityPlayerActivity"));
+        launcher.Attributes.Single(a => a.Name == "name").Value = "app.minkyu.loader.BootstrapActivity";
+        // Keep Unity's activity configuration, but start it only after the data transfer finishes.
+        var unityActivity = new AxmlElement("activity");
+        foreach (var attribute in launcher.Attributes)
+            unityActivity.Attributes.Add(new AxmlAttribute(attribute.Name, attribute.Namespace, attribute.ResourceId,
+                attribute.Name == "name" ? "app.minkyu.loader.LoadingActivity" :
+                attribute.Name == "exported" ? false : attribute.Value));
+        unityActivity.Children.AddRange(launcher.Children.Where(child => child.Name != "intent-filter"));
+        application.Children.Add(unityActivity);
         void Flag(string name, int resource)
         {
             var attribute = application.Attributes.SingleOrDefault(a => a.Name == name && a.Namespace == AndroidNamespace);
@@ -307,19 +396,6 @@ internal static class ApkPreparation
         Flag("debuggable", 16842767);
         Flag("extractNativeLibs", 16844010);
         Flag("requestLegacyExternalStorage", 16844291);
-        var bootstrap = new AxmlElement("activity");
-        bootstrap.Attributes.Add(new AxmlAttribute("name", AndroidNamespace, 16842755, "app.minkyu.bootstrap.GameActivity"));
-        bootstrap.Attributes.Add(new AxmlAttribute("exported", AndroidNamespace, 16842768, true));
-        bootstrap.Attributes.Add(new AxmlAttribute("screenOrientation", AndroidNamespace, 16842782, 0));
-        bootstrap.Attributes.Add(new AxmlAttribute("configChanges", AndroidNamespace, 16842783, 0x80 | 0x400));
-        foreach (var activity in application.Children.Where(e => e.Name is "activity" or "activity-alias").ToArray())
-            foreach (var filter in activity.Children.Where(e => e.Name == "intent-filter"
-                && e.Children.Any(c => c.Name == "category" && c.Attributes.Any(a => a.Name == "name" && a.Value as string == "android.intent.category.LAUNCHER"))).ToArray())
-            {
-                activity.Children.Remove(filter);
-                bootstrap.Children.Add(filter);
-            }
-        if (bootstrap.Children.Count > 0) application.Children.Add(bootstrap);
         var marker = application.Children.FirstOrDefault(e => e.Name == "meta-data" && e.Attributes.Any(a => a.Name == "name" && a.Namespace == AndroidNamespace && a.Value as string == "minkyu.prepared"));
         if (marker == null)
         {
@@ -330,20 +406,14 @@ internal static class ApkPreparation
         }
     }
 
-    private static void VerifyPreparedEntries(string path, Payload payload, CancellationToken cancellation)
+    private static void VerifyPreparedEntries(string path, Payload payload, CancellationToken cancellation, string loaderDex)
     {
         using var archive = ZipFile.OpenRead(path);
         var entries = IndexEntries(archive, "prepared APK");
         VerifyMember(entries, Il2CppPath, Il2CppSha, cancellation);
         VerifyMember(entries, MetadataPath, MetadataSha, cancellation);
         foreach (var file in payload.Files.Values)
-            VerifyMember(entries, file.Path, file.Sha256, cancellation);
-        var dex = entries.Keys.Where(p => p.StartsWith("classes", StringComparison.Ordinal) && p.EndsWith(".dex", StringComparison.Ordinal))
-            .Any(p => {
-                using var stream = entries[p].Open();
-                return Hex(SHA256.HashData(stream)) == payload.Files[BootstrapPath].Sha256;
-            });
-        if (!dex) throw new InvalidDataException("Prepared game is missing the startup activity.");
+            VerifyMember(entries, file.Path == "classes5.dex" ? loaderDex : file.Path, file.Sha256, cancellation);
         using var fileStream = File.OpenRead(path);
         var tailLength = (int)Math.Min(65557, fileStream.Length);
         var tail = new byte[tailLength];
@@ -410,7 +480,7 @@ internal static class ApkPreparation
     {
         if (File.Exists(path))
         {
-            // Keep this key so existing game installs can still be updated.
+            // Replacing this key would prevent updates to game APKs already signed by Minkyu.
             var pem = File.ReadAllText(path);
             ValidateKey(pem);
             return pem;
@@ -490,22 +560,26 @@ internal static class ApkPreparation
             throw new InvalidDataException("Unsupported or damaged APK member: " + path);
     }
 
-    private static long CopyChecked(Stream input, Stream output, long maximum, IncrementalHash? hash, CancellationToken cancellation)
+    private static long CopyChecked(Stream input, Stream output, long maximum, IncrementalHash? hash, CancellationToken cancellation, Action<long>? copied = null)
     {
-        var buffer = new byte[128 * 1024];
-        long total = 0;
-        int count;
-        while ((count = input.Read(buffer, 0, buffer.Length)) != 0)
+        var buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
+        try
         {
-            cancellation.ThrowIfCancellationRequested();
-            if (count > maximum - total)
-                throw new InvalidDataException("APK or payload content exceeds its size limit.");
-            hash?.AppendData(buffer, 0, count);
-            output.Write(buffer, 0, count);
-            total += count;
+            long total = 0;
+            while (true)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                var count = input.Read(buffer, 0, buffer.Length);
+                if (count == 0) return total;
+                if (count > maximum - total)
+                    throw new InvalidDataException("APK or payload content exceeds its size limit.");
+                hash?.AppendData(buffer, 0, count);
+                output.Write(buffer, 0, count);
+                total += count;
+                copied?.Invoke(total);
+            }
         }
-
-        return total;
+        finally { ArrayPool<byte>.Shared.Return(buffer); }
     }
 
     private static long CheckedTotal(long total, long size) => size < 0 || size > MaxArchiveBytes - total ? throw new InvalidDataException("APK exceeds this signer's supported ZIP size.") : total + size;
@@ -518,12 +592,6 @@ internal static class ApkPreparation
     }
 
     private static string Hex(byte[] bytes) => Convert.ToHexString(bytes).ToLowerInvariant();
-    private static string BootstrapDexPath(Dictionary<string, ZipArchiveEntry> entries)
-    {
-        var index = 2;
-        while (entries.ContainsKey($"classes{index}.dex")) index++;
-        return $"classes{index}.dex";
-    }
     private static bool IsSignature(string path) => path.StartsWith("META-INF/", StringComparison.OrdinalIgnoreCase);
     private static void ValidateEntryPath(string path)
     {

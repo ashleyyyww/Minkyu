@@ -9,21 +9,55 @@ namespace CustomAlbums.Android;
 [HarmonyPatch(typeof(HotfixOrchestrator), nameof(HotfixOrchestrator.StartSingleTrackDownloadAsync))]
 internal static class LocalTrackDownload
 {
-    private static AlbumRecord decodingAlbum;
-    private static System.Threading.Tasks.Task<AudioAssets.DecodedAudio> decoding;
-
-    internal static System.Threading.Tasks.Task<AudioAssets.DecodedAudio> Decode(AlbumRecord album)
+    private sealed class DecodeJob(AlbumRecord album)
     {
-        if (decodingAlbum == album && decoding != null) return decoding;
-        decodingAlbum = album;
-        return decoding = System.Threading.Tasks.Task.Run(() => AudioAssets.Decode(album, false));
+        internal readonly AlbumRecord Album = album;
+        internal readonly CancellationTokenSource Cancellation = new();
+        internal Task<AudioAssets.DecodedAudio> Task;
+        internal bool Requested;
     }
 
-    internal static void Release(AlbumRecord album)
+    private static readonly SemaphoreSlim decoder = new(1);
+    private static DecodeJob current;
+
+    internal static Task<AudioAssets.DecodedAudio> Decode(AlbumRecord album, bool requested = true)
     {
-        if (decodingAlbum != album) return;
-        decodingAlbum = null;
-        decoding = null;
+        if (current?.Album == album && !current.Task.IsFaulted && !current.Task.IsCanceled)
+        {
+            current.Requested |= requested;
+            return current.Task;
+        }
+
+        CancelPreload();
+        var job = new DecodeJob(album) { Requested = requested };
+        var token = job.Cancellation.Token;
+        job.Task = Task.Run(async () =>
+        {
+            await decoder.WaitAsync(token).ConfigureAwait(false);
+            try { return AudioAssets.Decode(album, false, token); }
+            finally { decoder.Release(); }
+        });
+        _ = job.Task.ContinueWith(task =>
+        {
+            _ = task.Exception;
+            lock (job) job.Cancellation.Dispose();
+        }, TaskScheduler.Default);
+        current = job;
+        return job.Task;
+    }
+
+    internal static void CancelPreload(Task<AudioAssets.DecodedAudio> task = null)
+    {
+        var job = current;
+        if (job == null || job.Requested || (task != null && job.Task != task)) return;
+        current = null;
+        try { lock (job) job.Cancellation.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
+
+    internal static void Release(Task<AudioAssets.DecodedAudio> task)
+    {
+        if (current?.Task == task) current = null;
     }
 
     private static bool Prefix(MusicInfo musicInfo, Il2CppSystem.Action onComplete, ref Il2CppSystem.Threading.Tasks.Task __result)
@@ -74,7 +108,7 @@ internal static class LocalTrackDownload
             Mod.Log.Error("CA_LOCAL_TRACK_PREPARATION_FAILED uid=" + album.Uid + " " + ex);
             completion.TrySetException(new Il2CppSystem.IO.IOException("Custom song preparation failed: " + ex.Message));
         }
-        finally { Release(album); }
+        finally { Release(decoded); }
     }
 }
 
@@ -84,34 +118,58 @@ internal static class CustomAudioPreload
     private static void Postfix()
     {
         var album = CustomContentAvailability.Match(GlobalDataBase.dbMusicTag?.CurMusicInfo());
-        if (album != null && !ResourceHook.HasMusic(album)) LocalTrackDownload.Decode(album);
+        if (album != null && !ResourceHook.HasMusic(album)) LocalTrackDownload.Decode(album, requested: false);
+        else LocalTrackDownload.CancelPreload();
     }
 }
 
 [HarmonyPatch(typeof(Il2Cpp.PnlPreparation), nameof(Il2Cpp.PnlPreparation.OnBattleStart))]
 internal static class CustomAudioStart
 {
-    private static bool waiting;
+    private static object waiting;
+    private static Il2Cpp.PnlPreparation waitingPanel;
+    private static AlbumRecord waitingAlbum;
 
     private static bool Prefix(Il2Cpp.PnlPreparation __instance)
     {
         var album = CustomContentAvailability.Match(GlobalDataBase.dbMusicTag?.CurMusicInfo());
         if (album == null || ResourceHook.HasMusic(album)) return true;
-        if (!waiting)
-        {
-            waiting = true;
-            MelonCoroutines.Start(WaitForAudio(__instance, album, LocalTrackDownload.Decode(album)));
-        }
+        if (waiting != null && waitingPanel == __instance && waitingAlbum == album) return false;
+        var attempt = new object();
+        waiting = attempt;
+        waitingPanel = __instance;
+        waitingAlbum = album;
+        MelonCoroutines.Start(WaitForAudio(__instance, album, LocalTrackDownload.Decode(album, requested: false), attempt));
         return false;
     }
 
     private static IEnumerator WaitForAudio(Il2Cpp.PnlPreparation panel, AlbumRecord album,
-        System.Threading.Tasks.Task<AudioAssets.DecodedAudio> decoded)
+        System.Threading.Tasks.Task<AudioAssets.DecodedAudio> decoded, object attempt)
     {
-        while (!decoded.IsCompleted) yield return null;
+        var stillCurrent = false;
         try
         {
-            if (panel == null || !panel.gameObject.activeInHierarchy || GlobalDataBase.dbMusicTag.CurMusicInfo()?.uid != album.Uid) yield break;
+            while (ReferenceEquals(waiting, attempt) && panel != null && panel.isActiveAndEnabled &&
+                GlobalDataBase.dbMusicTag?.CurMusicInfo()?.uid == album.Uid && !decoded.IsCompleted) yield return null;
+            stillCurrent = ReferenceEquals(waiting, attempt);
+        }
+        finally
+        {
+            if (ReferenceEquals(waiting, attempt))
+            {
+                waiting = null;
+                waitingPanel = null;
+                waitingAlbum = null;
+            }
+        }
+        if (!stillCurrent) yield break;
+        if (panel == null || !panel.isActiveAndEnabled || GlobalDataBase.dbMusicTag?.CurMusicInfo()?.uid != album.Uid || !decoded.IsCompleted)
+        {
+            LocalTrackDownload.CancelPreload(decoded);
+            yield break;
+        }
+        try
+        {
             ResourceHook.CompletePlayback(album, decoded.GetAwaiter().GetResult());
             panel.OnBattleStart();
         }
@@ -119,10 +177,6 @@ internal static class CustomAudioStart
         {
             Mod.Log.Error("CA_LOCAL_TRACK_PREPARATION_FAILED uid=" + album.Uid + " " + ex);
         }
-        finally
-        {
-            waiting = false;
-            LocalTrackDownload.Release(album);
-        }
+        finally { LocalTrackDownload.Release(decoded); }
     }
 }

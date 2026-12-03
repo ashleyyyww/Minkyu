@@ -9,7 +9,7 @@ namespace CustomAlbums.Android;
 
 internal static class AchievementIsolationHook
 {
-    // Harmony misboxes this ref struct on ARM64; use the native ABI.
+    // Harmony misboxes this ref value-type argument on ARM64. Preserve the native ABI.
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void RecordDelegate(IntPtr self, IntPtr args, byte isSuccess, IntPtr method);
     private static readonly RecordDelegate Detour = Record;
@@ -48,6 +48,8 @@ internal static class AchievementIsolationHook
         {
             var uid = Mod.Ready ? GlobalDataBase.dbBattleStage?.musicUid : null;
             skip = Mod.Ready && uid != null && AlbumCatalog.Albums.Any(album => album.Uid == uid);
+            if (skip)
+                Mod.Log?.Msg("CA_CUSTOM_ACHIEVEMENT_ISOLATED uid=" + uid);
         }
         catch (Exception ex)
         {

@@ -1,6 +1,52 @@
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 
+if (args.Length == 3 && args[0] == "--tolerate-unstrip")
+{
+    using var resolver = new DefaultAssemblyResolver();
+    resolver.AddSearchDirectory(Path.GetDirectoryName(Path.GetFullPath(args[1]))!);
+    using var assembly = AssemblyDefinition.ReadAssembly(args[1], new ReaderParameters { AssemblyResolver = resolver });
+    var module = assembly.MainModule;
+    var type = module.GetType("Il2CppInterop.Generator.Utils.UnstripTranslator");
+    var original = type.Methods.Single(m => m.Name == "TranslateMethod");
+    original.Name = "TranslateMethodCore";
+    var wrapper = new MethodDefinition("TranslateMethod", original.Attributes, module.TypeSystem.Boolean);
+    foreach (var p in original.Parameters) wrapper.Parameters.Add(new ParameterDefinition(p.Name, p.Attributes, module.ImportReference(p.ParameterType)));
+    type.Methods.Add(wrapper);
+    foreach (var method in module.GetTypes().SelectMany(t => t.Methods).Where(m => m != wrapper && m.HasBody))
+        foreach (var instruction in method.Body.Instructions)
+            if (ReferenceEquals(instruction.Operand, original) || instruction.Operand is MethodReference mr && mr.DeclaringType.FullName == type.FullName && mr.Name == "TranslateMethod") instruction.Operand = wrapper;
+    wrapper.Body.InitLocals = true;
+    wrapper.Body.Variables.Add(new VariableDefinition(module.TypeSystem.Boolean));
+    var il = wrapper.Body.GetILProcessor();
+    var start = Instruction.Create(OpCodes.Nop);
+    var caught = Instruction.Create(OpCodes.Pop);
+    var end = Instruction.Create(OpCodes.Ldloc_0);
+    il.Append(start);
+    foreach (var p in wrapper.Parameters) il.Emit(OpCodes.Ldarg, p);
+    il.Emit(OpCodes.Call, original); il.Emit(OpCodes.Stloc_0); il.Emit(OpCodes.Leave, end);
+    il.Append(caught); il.Emit(OpCodes.Ldc_I4_0); il.Emit(OpCodes.Stloc_0); il.Emit(OpCodes.Leave, end);
+    il.Append(end); il.Emit(OpCodes.Ret);
+    wrapper.Body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch) { CatchType = module.ImportReference(typeof(Exception)), TryStart = start, TryEnd = caught, HandlerStart = caught, HandlerEnd = end });
+    assembly.Write(args[2]);
+    Console.WriteLine("UNSTRIP_PER_METHOD_FAILURE_HANDLING enabled=true");
+    return 0;
+}
+
+if (args.Length == 3 && args[0] == "--bundled-bindings")
+{
+    using var assembly = AssemblyDefinition.ReadAssembly(args[1]);
+    var run = assembly.MainModule.GetType("MelonLoader.InternalUtils.Il2CppAssemblyGenerator").Methods.Single(m => m.Name == "Run");
+    run.Body.Instructions.Clear();
+    run.Body.ExceptionHandlers.Clear();
+    run.Body.Variables.Clear();
+    run.Body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+    run.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+    assembly.Write(args[2]);
+    Console.WriteLine("BUNDLED_BINDINGS runtimeGeneration=false verifiedByBootstrap=true");
+    return 0;
+}
+
 if (args.Length == 3 && args[0] == "--offline-assembly")
 {
     using var assembly = AssemblyDefinition.ReadAssembly(args[1]);
@@ -50,7 +96,7 @@ if (args.Length == 4 && args[0] == "--fix-android-first-run")
     var payload = Instruction.Create(OpCodes.Ldstr, Convert.ToBase64String(File.ReadAllBytes(args[2])));
     il.InsertAfter(initialized, payload);
     il.InsertAfter(payload, Instruction.Create(OpCodes.Call, install));
-    // Install interop after the bundled wrappers and dependencies are copied.
+    // Interop installation must wait until the bundled wrappers and dependencies exist.
     var deferred = new List<MethodReference>();
     foreach (var instruction in initialize.Body.Instructions)
         if (instruction.Operand is MethodReference m && m.Name == "Install" &&
@@ -69,6 +115,7 @@ if (args.Length == 4 && args[0] == "--fix-android-first-run")
     var calls = deferred.Select(m => Instruction.Create(OpCodes.Call, m)).ToList();
     foreach (var call in calls)
         start.Body.GetILProcessor().InsertBefore(beforeMods, call);
+    // Redirect branches that previously jumped straight to the pre-mods event.
     foreach (var i in start.Body.Instructions)
         if (i.Operand == beforeMods)
             i.Operand = calls[0];
@@ -131,7 +178,7 @@ if (args.Length == 3 && args[0] == "--fix-arm64-field-default")
     using var runtime = AssemblyDefinition.ReadAssembly(args[1]);
     var finder = runtime.MainModule.GetType("Il2CppInterop.Runtime.Injection.Hooks.Class_GetFieldDefaultValue_Hook").Methods.Single(method => method.Name == "FindClassGetFieldDefaultValueXref");
     var marker = finder.Body.Instructions.Single(instruction => instruction.Operand is string text && text.StartsWith("Field::StaticGetValueInternal:"));
-    // ARM64 xrefs already point to the target. The fallback scanner expects x86.
+    // The ARM64 xref already yields the target; the upstream fallback scanner is x86-only.
     var scan = marker;
     while (scan is not null && !(scan.OpCode.Code == Code.Call && scan.Operand is MethodReference method && method.Name == "LogTrace"))
         scan = scan.Next;
@@ -223,6 +270,7 @@ if (args.Length == 3 && args[0] == "--bridge-init-setters")
             il.Emit(OpCodes.Call, setter);
             il.Emit(OpCodes.Ret);
             type.Methods.Add(bridge);
+            Console.WriteLine("BRIDGE " + bridge.FullName);
             count++;
         }
     }

@@ -1,4 +1,3 @@
-using MelonLoader;
 using System.Collections.ObjectModel;
 using CustomAlbums.Utilities;
 using Il2CppGameLogic;
@@ -9,7 +8,7 @@ namespace CustomAlbums.Managers;
 internal static class MusicDataManager
 {
     private static readonly List<MusicData> MusicDataList = new();
-    private static readonly MelonLogger.Instance Logger = new(nameof(MusicDataManager));
+    private static readonly Logger Logger = new(nameof(MusicDataManager));
     static MusicDataManager()
     {
         MusicDataList.Add(Interop.CreateTypeValue<MusicData>());
@@ -31,12 +30,7 @@ internal static class MusicDataManager
     public static void Sort()
     {
         MusicDataList.RemoveAt(0);
-        // Calculate each key once. The PC comparator crosses IL2CPP for every decimal
-        // operation; thousands of notes make that very expensive on Android ARM64.
-        var sorted = MusicDataList.Select(data => (Data: data, Tick: Managed(data.tick) - Managed(data.dt)))
-            .OrderBy(item => item.Tick).Select(item => item.Data).ToArray();
-        MusicDataList.Clear();
-        MusicDataList.AddRange(sorted);
+        MusicDataList.Sort((l, r) => !(r.tick - r.dt - (l.tick - l.dt) > 0) ? 1 : -1);
         MusicDataList.Insert(0, Interop.CreateTypeValue<MusicData>());
         for (var i = 1; i < MusicDataList.Count; i++)
         {
@@ -47,9 +41,6 @@ internal static class MusicDataManager
         }
 
     }
-
-    private static decimal Managed(Decimal value)
-        => new(value.lo, value.mid, value.hi, value.flags < 0, (byte)((value.flags >> 16) & 0xff));
 
     public static void Set(int index, MusicData data)
     {

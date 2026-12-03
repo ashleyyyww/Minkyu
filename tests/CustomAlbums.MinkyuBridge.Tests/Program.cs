@@ -50,7 +50,7 @@ void Reject(Action action)
     {
         action();
     }
-    catch (Exception ex) when (ex is InvalidDataException or Newtonsoft.Json.JsonException or DecoderFallbackException)
+    catch (Exception ex)when (ex is InvalidDataException or Newtonsoft.Json.JsonException or DecoderFallbackException)
     {
         return;
     }
@@ -63,22 +63,13 @@ void Test(string name, Action action)
     try
     {
         action();
-        results.Add(new
-        {
-            name,
-            passed = true
-        });
+        results.Add(new { name, passed = true });
         Console.WriteLine("PASS " + name);
     }
     catch (Exception ex)
     {
         failures++;
-        results.Add(new
-        {
-            name,
-            passed = false,
-            error = ex.ToString()
-        });
+        results.Add(new { name, passed = false, error = ex.ToString() });
         Console.WriteLine("FAIL " + name + " " + ex);
     }
 }
@@ -99,7 +90,7 @@ try
     Test("partial failed sync preserves previous membership", () =>
     {
         var before = File.ReadAllBytes(Path.Combine(managed, "catalog.json"));
-        Reject(() => MinkyuLibraryBridge.Synchronize(managed, Json(Catalog(secondId, new string('a', 64))), session, uri => new MemoryStream(uri == UriFor(secondId) ? second : new byte[] { 1, 2, 3 })));
+        Reject(() => MinkyuLibraryBridge.Synchronize(managed, Json(Catalog(secondId, new string ('a', 64))), session, uri => new MemoryStream(uri == UriFor(secondId) ? second : new byte[] { 1, 2, 3 })));
         Assert(File.ReadAllBytes(Path.Combine(managed, "catalog.json")).SequenceEqual(before), "Failed sync modified catalog.");
         Assert(MinkyuLibraryBridge.ReadPersistedPaths(managed).Single().EndsWith(firstId + ".mdm"), "Uncommitted cached blob became visible.");
     });
@@ -107,6 +98,27 @@ try
     {
         Reject(() => MinkyuLibraryBridge.Synchronize(managed, Json(Catalog(secondId)), session, _ => new MemoryStream(first)));
         Assert(MinkyuLibraryBridge.ReadPersistedPaths(managed).Single().EndsWith(firstId + ".mdm"), "Wrong hash replaced catalog.");
+    });
+    Test("unchanged committed charts reuse the verified game copy", () =>
+    {
+        var reused = MinkyuLibraryBridge.Synchronize(managed, Json(Catalog(firstId)), session,
+            _ => throw new Exception("The verified copy should not be transferred again."));
+        Assert(reused.Count == 1 && File.ReadAllBytes(reused[0]).SequenceEqual(first), "Game copy was not reused.");
+    });
+    Test("damaged cached chart is repaired using verified manager bytes", () =>
+    {
+        var cached = MinkyuLibraryBridge.ReadPersistedPaths(managed).Single();
+        File.WriteAllBytes(cached, new byte[] { 1, 2, 3 });
+        Reject(() => MinkyuLibraryBridge.Synchronize(managed, Json(Catalog(firstId)), session, _ => new MemoryStream(second)));
+        Assert(File.ReadAllBytes(cached).SequenceEqual(new byte[] { 1, 2, 3 }), "Unverified bytes changed the cache.");
+        var repaired = MinkyuLibraryBridge.Synchronize(managed, Json(Catalog(firstId)), session, _ => new MemoryStream(first));
+        Assert(repaired.Single() == cached && File.ReadAllBytes(cached).SequenceEqual(first), "The damaged cache was not repaired.");
+    });
+    Test("wrong-hash charts never become cache entries", () =>
+    {
+        var folder = Path.Combine(root, "wrong-hash");
+        Reject(() => MinkyuLibraryBridge.Synchronize(folder, Json(Catalog(firstId)), session, _ => new MemoryStream(second)));
+        Assert(!Directory.EnumerateFiles(Path.Combine(folder, "Library"), "*.mdm").Any(), "Rejected chart was cached.");
     });
     Test("session mismatch does not access chart provider", () =>
     {
@@ -146,7 +158,7 @@ try
         }
 
         Reject(() => MinkyuLibraryBridge.ReadCatalog(Json(Catalog(firstId, firstId))));
-        foreach (var id in new[] { "../x", new string('z', 64), new string('a', 63) }
+        foreach (var id in new[] { "../x", new string ('z', 64), new string ('a', 63) }
         )
             Reject(() => MinkyuLibraryBridge.ReadCatalog(Json(Catalog(id))));
         var wrongVersion = Catalog();
@@ -188,12 +200,15 @@ try
         Assert(AlbumCatalog.Albums.Single(a => a.Id == firstId).Path.StartsWith(manual.RootDirectory), "Manual duplicate was not preferred.");
         AlbumCatalog.Load();
         Assert(AlbumCatalog.Albums.Count == 2, "Repeated catalog initialization duplicated records.");
+        Assert(AlbumCatalog.FindAsset("album_android_" + firstId + "_music")?.Id == firstId, "Custom asset lookup missed a valid chart.");
+        Assert(AlbumCatalog.FindAsset("album_android_" + firstId + "x_music") == null, "Custom asset lookup matched an invalid prefix.");
+        Assert(AlbumCatalog.FindAsset("music_search_tag") == null, "Native asset matched a custom chart.");
     });
     Test("expansion atomic replacement and verified reuse", () =>
     {
         var directory = Path.Combine(root, "obb");
         Directory.CreateDirectory(directory);
-        var path = Path.Combine(directory, "main.626.com.prpr.musedash.obb");
+        var path = Path.Combine(directory, "main.637.com.prpr.musedash.obb");
         File.WriteAllText(path, "previous expansion");
         var replacement = Encoding.UTF8.GetBytes("replacement expansion bytes");
         Reject(() => MinkyuLibraryBridge.ImportExpansion(directory, Hash(replacement), () => new MemoryStream(new byte[] { 1 })));
@@ -236,7 +251,7 @@ try
         File.Delete(path);
         Assert(!Minkyu.Shared.LaunchFileVerification.Verify(path, Hash(bytes), 100, out _), "Missing file trusted.");
     });
-    Test("new launch or smaller file limit cannot reuse verification", () =>
+    Test("new launch reuses matching persistent stamp but still enforces size limits", () =>
     {
         var path = Path.Combine(root, "new-launch.obb");
         var bytes = Encoding.UTF8.GetBytes("valid data");
@@ -244,22 +259,21 @@ try
         Assert(Minkyu.Shared.LaunchFileVerification.Verify(path, Hash(bytes), 100, out _), "Initial file rejected.");
         Assert(!Minkyu.Shared.LaunchFileVerification.Verify(path, Hash(bytes), 1, out _), "Byte limit bypassed by receipt.");
         AppContext.SetData(Minkyu.Shared.LaunchFileVerification.ReceiptKey, null);
-        Assert(Minkyu.Shared.LaunchFileVerification.Verify(path, Hash(bytes), 100, out var cached) && !cached, "New process must verify content.");
+        Assert(Minkyu.Shared.LaunchFileVerification.Verify(path, Hash(bytes), 100, out var cached) && cached, "Matching persistent stamp was not reused.");
+        File.WriteAllText(path + ".minkyu-verified", "damaged stamp");
+        AppContext.SetData(Minkyu.Shared.LaunchFileVerification.ReceiptKey, null);
+        Assert(Minkyu.Shared.LaunchFileVerification.Verify(path, Hash(bytes), 100, out cached) && !cached, "Damaged stamp skipped verification.");
+        AppContext.SetData(Minkyu.Shared.LaunchFileVerification.ReceiptKey, null);
+        Assert(Minkyu.Shared.LaunchFileVerification.Verify(path, Hash(bytes), 100, out cached) && cached, "Freshly repaired stamp was not reused.");
     });
 }
 finally
 {
     var output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(AppContext.BaseDirectory, "bridge-tests.json");
     Directory.CreateDirectory(Path.GetDirectoryName(output)!);
-    File.WriteAllText(output, Newtonsoft.Json.JsonConvert.SerializeObject(new
-    {
-        passed = results.Count - failures,
-        failed = failures,
-        androidJniTested = false,
-        tests = results
-    }, Newtonsoft.Json.Formatting.Indented));
+    File.WriteAllText(output, Newtonsoft.Json.JsonConvert.SerializeObject(new { passed = results.Count - failures, failed = failures, androidJniTested = false, tests = results }, Newtonsoft.Json.Formatting.Indented));
     Console.WriteLine($"RESULT passed={results.Count - failures} failed={failures} evidence={output}");
-    foreach (var album in AlbumCatalog.Albums) album.Archive.Dispose();
+    foreach (var album in AlbumCatalog.Albums) album.Archive?.Dispose();
     AlbumCatalog.Albums.Clear();
     Directory.Delete(root, true);
 }
@@ -272,10 +286,7 @@ sealed class NonSeekable(byte[] bytes) : Stream
     public override bool CanSeek => false;
     public override bool CanWrite => false;
     public override long Length => throw new NotSupportedException();
-    public override long Position
-    {
-        get => throw new NotSupportedException(); set => throw new NotSupportedException();
-    }
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
 
     public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
     public override void Flush() => throw new NotSupportedException();

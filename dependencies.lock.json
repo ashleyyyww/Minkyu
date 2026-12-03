@@ -22,5 +22,14 @@
     "LemonLoaderInstaller": "https://github.com/LemonLoader/MelonLoaderInstaller/tree/ac443fce9f2ef890caddf8c64bba9194a43361bd",
     "Il2CppInterop": "https://github.com/LemonLoader/Il2CppInterop/tree/5c0c44bfc31bc50023fb7426fc4a32b2086f672b"
   },
-  "referenceBundleSha256": "88c41738c399e085aa34ad264a0203060dbea6fd9dc28547454df1e063449492"
+  "referenceBundleSha256": "88c41738c399e085aa34ad264a0203060dbea6fd9dc28547454df1e063449492",
+  "androidBindings": {
+    "path": "build-support/android-6.9.0-bindings.zip",
+    "sha256": "eab1a84994a8779f9375980b97c0f27ffb475e12304253414a5ae5490a4c775d",
+    "gameVersion": "6.9.0",
+    "versionCode": 637,
+    "abi": "arm64-v8a",
+    "gameAssemblySha256": "745f9bb6cc1337555d1c90b07af797469aa0cd23a63a182f90f6d5a4aaa9079f",
+    "generator": "Cpp2IL + Il2CppInterop with Unity API restoration"
+  }
 }

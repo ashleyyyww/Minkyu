@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Security.Cryptography;
 
 namespace CustomAlbums.Core
 {
@@ -17,7 +18,9 @@ namespace CustomAlbums.Core
 
         public string RootDirectory => root;
 
-        public string Import(Stream source)
+        public string Import(Stream source) => Import(source, null);
+
+        public string Import(Stream source, Action<MdmArchive>? inspect)
         {
             if (source == null)
                 throw new ArgumentNullException(nameof(source));
@@ -32,25 +35,22 @@ namespace CustomAlbums.Core
 
                 string id;
                 using (var archive = MdmArchive.Open(temporary, options))
-                    id = archive.Id;
-                var destination = Path.Combine(root, id + ".mdm");
-                if (File.Exists(destination))
                 {
-                    using (var existing = MdmArchive.Open(destination, options))
-                        if (existing.Id != id)
-                            throw new InvalidDataException("Existing library entry does not match its SHA-256 filename.");
-                    return destination;
+                    id = archive.Id;
+                    inspect?.Invoke(archive);
                 }
-
+                var destination = Path.Combine(root, id + ".mdm");
                 try
                 {
                     File.Move(temporary, destination);
                 }
-                catch (IOException)when (File.Exists(destination))
+                catch (IOException) when (File.Exists(destination))
                 {
-                    using (var existing = MdmArchive.Open(destination, options))
-                        if (existing.Id != id)
-                            throw new InvalidDataException("Concurrent import created an invalid library entry.");
+                    using (var existing = File.OpenRead(destination))
+                    using (var sha = SHA256.Create())
+                        if (existing.Length <= options.MaxArchiveBytes && BmsParser.Hex(sha.ComputeHash(existing)) == id)
+                            return destination;
+                    File.Replace(temporary, destination, null);
                 }
 
                 return destination;

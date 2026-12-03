@@ -23,19 +23,52 @@ internal static class ScoreboardLoadout
         }
     }
 
-    private static Transform group, artist;
+    private static Transform group, root;
+    private static Image characterPortrait, elfinPortrait;
     private static GameObject portraits;
-    private static bool artistActive;
     private static bool rootActive;
+    private static bool modified;
+    private static PnlPreparation preparationOwner;
+    private static Transform layoutHeader, layoutRefresh;
     private static Button selectButton;
     private static Button.ButtonClickedEvent nativeSelect;
     private static Button.ButtonClickedEvent directSelect;
     private static readonly Dictionary<int, Pose> original = new();
+    private static GameObject dice, artistLabel;
+    private static PnlPreparation controlsOwner;
+    private static float nextCheck, nextLayoutCheck;
+
+    internal static void HidePreparationControls(PnlPreparation preparation)
+    {
+        if (preparation == null) return;
+        if (controlsOwner != preparation)
+        {
+            controlsOwner = preparation;
+            dice = artistLabel = null;
+        }
+        if (dice == null) dice = preparation.transform.Find("RightRoot/Top/ImgRandomBg")?.gameObject;
+        if (artistLabel == null) artistLabel = preparation.transform.Find("RightRoot/Top/RootLevelConfigShow/ImgArtistMask")?.gameObject;
+        HideControls();
+    }
+
+    private static void HideControls()
+    {
+        if (dice != null && dice.activeSelf) dice.SetActive(false);
+        if (artistLabel != null && artistLabel.activeSelf) artistLabel.SetActive(false);
+    }
+
+    internal static void Tick()
+    {
+        if (controlsOwner == null || Time.unscaledTime < nextCheck) return;
+        nextCheck = Time.unscaledTime + .1f;
+        if (controlsOwner.isActiveAndEnabled) HideControls();
+    }
 
     internal static void Refresh(PnlRank panel)
     {
         if (CustomLeaderboards.MenuClosing || panel == null || !panel.isActiveAndEnabled) return;
         var preparation = panel.GetComponentInParent<PnlPreparation>();
+        HidePreparationControls(preparation);
         var top = preparation?.transform.Find("RightRoot/Top");
         if (top == null) return;
         if (group != top)
@@ -43,9 +76,10 @@ internal static class ScoreboardLoadout
             Restore();
             original.Clear();
             group = top;
-            artist = group.Find("RootLevelConfigShow/ImgArtistMask");
-            artistActive = artist != null && artist.gameObject.activeSelf;
-            rootActive = top.Find("RootLevelConfigShow")?.gameObject.activeSelf == true;
+            preparationOwner = preparation;
+            layoutHeader = layoutRefresh = null;
+            root = top.Find("RootLevelConfigShow");
+            rootActive = root?.gameObject.activeSelf == true;
             portraits = null;
             selectButton = FindSelectButton(top);
             nativeSelect = selectButton?.onClick;
@@ -54,12 +88,21 @@ internal static class ScoreboardLoadout
         if (!Mod.On("Characters.Enabled"))
         {
             Restore();
+            HidePreparationControls(preparation);
             return;
         }
         var header = panel.transform.Find("Mask/ImgBaseDarkP/ImgTittleBaseP");
         var refresh = header?.Find("BtnRefresh");
-        var root = group.Find("RootLevelConfigShow");
+        if (root == null) root = group.Find("RootLevelConfigShow");
         if (header == null || refresh == null || root == null) return;
+        if (!modified)
+        {
+            rootActive = root.gameObject.activeSelf;
+            nativeSelect = selectButton?.onClick;
+        }
+        layoutHeader = header;
+        layoutRefresh = refresh;
+        modified = true;
         root.gameObject.SetActive(true);
 
         Remember(group);
@@ -77,37 +120,37 @@ internal static class ScoreboardLoadout
             }
             selectButton.onClick = directSelect;
         }
-        var random = group.Find("ImgRandomBg");
-        SetRect(random, new Vector2(95, 0), new Vector2(55, 40));
-        SetRect(random?.Find("ImgRandomFlagBg"), Vector2.zero, new Vector2(35, 35));
-        SetRect(random?.Find("BtnRandomReset"), Vector2.zero, new Vector2(60, 48));
-        if (artist != null) artist.gameObject.SetActive(false);
+        HideControls();
 
         if (portraits == null)
         {
             portraits = new GameObject("Minkyu.Loadout", Il2CppInterop.Runtime.Il2CppType.Of<RectTransform>());
             portraits.transform.SetParent(root, false);
-            AddImage("Character");
-            AddImage("Elfin");
+            characterPortrait = AddImage("Character");
+            elfinPortrait = AddImage("Elfin");
+            SetRect(portraits.transform, new Vector2(8, 0), new Vector2(104, 44), remember: false);
         }
-        SetRect(portraits.transform, new Vector2(20, 0), new Vector2(80, 40));
         portraits.SetActive(true);
-        var character = portraits.transform.Find("Character").GetComponent<Image>();
-        var elfin = portraits.transform.Find("Elfin").GetComponent<Image>();
-        character.sprite = ScoreboardCharacters.Portrait(true, DataHelper.selectedRoleIndex);
-        elfin.sprite = ScoreboardCharacters.Portrait(false, DataHelper.selectedElfinIndex);
-        character.enabled = character.sprite != null;
-        elfin.enabled = elfin.sprite != null;
+        characterPortrait.sprite = ScoreboardCharacters.Portrait(true, DataHelper.selectedRoleIndex);
+        elfinPortrait.sprite = ScoreboardCharacters.Portrait(false, DataHelper.selectedElfinIndex);
+        characterPortrait.enabled = characterPortrait.sprite != null;
+        elfinPortrait.enabled = elfinPortrait.sprite != null;
     }
 
     private static Button FindSelectButton(Transform top) => top.Find("RootLevelConfigShow/BtnOpenPnllevelConfig")?.GetComponent<Button>();
 
     internal static void EnsureVisible(PnlRank panel)
     {
-        if (!Mod.On("Characters.Enabled") || group == null) return;
-        var root = group.Find("RootLevelConfigShow");
-        if (root != null && !root.gameObject.activeSelf) Refresh(panel);
+        if (!Mod.On("Characters.Enabled") || Time.unscaledTime < nextLayoutCheck) return;
+        nextLayoutCheck = Time.unscaledTime + .1f;
+        var preparation = panel.GetComponentInParent<PnlPreparation>();
+        if (!IsRelocated(preparation) || root == null || !root.gameObject.activeSelf) Refresh(panel);
     }
+
+    private static bool IsRelocated(PnlPreparation preparation) =>
+        Mod.On("Characters.Enabled") && modified && preparation != null && preparationOwner == preparation &&
+        group != null && layoutHeader != null && layoutRefresh != null && layoutHeader.gameObject.activeInHierarchy &&
+        Vector3.Distance(group.position, layoutHeader.TransformPoint(new Vector3(layoutRefresh.localPosition.x - 220, layoutRefresh.localPosition.y, 0))) < .5f;
 
     private static void OpenSelection()
     {
@@ -121,28 +164,31 @@ internal static class ScoreboardLoadout
         });
     }
 
-    private static void AddImage(string name)
+    private static Image AddImage(string name)
     {
         var imageObject = new GameObject(name, Il2CppInterop.Runtime.Il2CppType.Of<RectTransform>(), Il2CppInterop.Runtime.Il2CppType.Of<CanvasRenderer>(), Il2CppInterop.Runtime.Il2CppType.Of<Image>());
         imageObject.transform.SetParent(portraits.transform, false);
         var image = imageObject.GetComponent<Image>();
         image.raycastTarget = false;
         image.preserveAspect = true;
-        SetRect(image.transform, new Vector2(name == "Character" ? -20 : 20, 0), new Vector2(40, 40));
+        SetRect(image.transform, new Vector2(name == "Character" ? -26 : 26, 0), new Vector2(44, 44), remember: false);
+        return image;
     }
 
     private static void Remember(Transform transform)
     {
         var rect = transform?.TryCast<RectTransform>();
-        if (rect != null)
-            original.TryAdd(rect.GetInstanceID(), new(rect, rect.anchorMin, rect.anchorMax, rect.pivot, rect.sizeDelta, rect.localPosition, rect.localScale));
+        if (rect == null) return;
+        var id = rect.GetInstanceID();
+        if (!original.ContainsKey(id))
+            original.Add(id, new(rect, rect.anchorMin, rect.anchorMax, rect.pivot, rect.sizeDelta, rect.localPosition, rect.localScale));
     }
 
-    private static void SetRect(Transform transform, Vector2 position, Vector2 size)
+    private static void SetRect(Transform transform, Vector2 position, Vector2 size, bool remember = true)
     {
         var rect = transform?.TryCast<RectTransform>();
         if (rect == null) return;
-        Remember(transform);
+        if (remember) Remember(transform);
         rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(.5f, .5f);
         rect.anchoredPosition = position;
         rect.sizeDelta = size;
@@ -151,10 +197,12 @@ internal static class ScoreboardLoadout
 
     private static void Restore()
     {
+        if (!modified) return;
         foreach (var pose in original.Values) pose.Restore();
         if (portraits != null) portraits.SetActive(false);
-        if (artist != null) artist.gameObject.SetActive(artistActive);
-        if (group != null) group.Find("RootLevelConfigShow")?.gameObject.SetActive(rootActive);
+        if (root != null) root.gameObject.SetActive(rootActive);
         if (selectButton != null && nativeSelect != null) selectButton.onClick = nativeSelect;
+        original.Clear();
+        modified = false;
     }
 }

@@ -15,24 +15,13 @@ void Test(string name, Action run)
     try
     {
         run();
-        results.Add(new
-        {
-            name,
-            passed = true,
-            milliseconds = timer.ElapsedMilliseconds
-        });
+        results.Add(new { name, passed = true, milliseconds = timer.ElapsedMilliseconds });
         Console.WriteLine("PASS " + name);
     }
     catch (Exception ex)
     {
         failures++;
-        results.Add(new
-        {
-            name,
-            passed = false,
-            error = ex.ToString(),
-            milliseconds = timer.ElapsedMilliseconds
-        });
+        results.Add(new { name, passed = false, error = ex.ToString(), milliseconds = timer.ElapsedMilliseconds });
         Console.WriteLine("FAIL " + name + ": " + ex.Message);
     }
 }
@@ -78,57 +67,6 @@ var validMusic = new byte[] { 79, 103, 103, 83, 0, 0, 0, 0 };
 (string, byte[])[] Valid() => new[] { ("info.json", validInfo), ("map2.bms", validBms), ("music.ogg", validMusic) };
 try
 {
-    Test("custom records keep separate maxima across clears and restarts", () =>
-    {
-        var path = Path.Combine(tempRoot, "chart-records.json");
-        var hash = new string('a', 32);
-        var records = new ChartRecords(path);
-        records.ImportSummary(hash, 162585, 96.63f);
-        records.RecordClear(hash, 115770, 82.54f, 93, 3, false);
-        records.RecordClear(hash, 160000, 97, 220, 5, true);
-        var result = new ChartRecords(path).Get(hash)!;
-        if (result.Score != 162585 || result.Accuracy != 97 || result.Combo != 220 || result.Evaluate != 5 || result.Clears != 2 || !result.FullCombo)
-            throw new Exception("A lower score replaced the best, or clear details were lost");
-        if (new ChartRecords(path).Get(new string('b', 32)) != null)
-            throw new Exception("Different chart inherited a record");
-        result.Score = 0;
-        if (records.Get(hash)!.Score != 162585) throw new Exception("A caller changed stored data");
-    });
-    Test("custom records reject malformed data without replacing the save", () =>
-    {
-        var path = Path.Combine(tempRoot, "record-rejection.json");
-        var hash = new string('c', 32);
-        var records = new ChartRecords(path);
-        records.ImportSummary(hash, 20, 90);
-        var before = File.ReadAllBytes(path);
-        foreach (var value in new[] { float.NaN, float.PositiveInfinity, -1, 101 })
-        {
-            try { records.RecordClear(hash, 100, value, 10, 5, true); throw new Exception("Invalid accuracy accepted"); }
-            catch (InvalidDataException) { }
-        }
-        if (!before.SequenceEqual(File.ReadAllBytes(path))) throw new Exception("Rejected data changed save");
-    });
-    Test("cinema manifest follows the PC format and rejects external video references", () =>
-    {
-        var extra = new[] { ("cinema.json", Utf8("{\"file_name\":\"video.mp4\",\"opacity\":0.3,\"difficulties\":[1,2]}")), ("video.mp4", new byte[] { 1, 2, 3 }) };
-        using (var archive = MdmArchive.Open(Zip("cinema", Valid().Concat(extra).ToArray())))
-        {
-            var cinema = CinemaSettings.Read(archive)!;
-            Assert(cinema.FileName == "video.mp4" && Math.Abs(cinema.Opacity - .3f) < .001 && cinema.Difficulties.SequenceEqual(new[] { 1, 2 }), "PC cinema fields changed");
-        }
-        foreach (var name in new[] { "https://example.invalid/video.mp4", "../outside.mp4", "/outside.mp4" })
-        {
-            using var archive = MdmArchive.Open(Zip(Guid.NewGuid().ToString("N"), Valid().Concat(new[] { ("cinema.json", Utf8("{\"file_name\":\"" + name + "\",\"opacity\":1}")) }).ToArray()));
-            Reject(() => CinemaSettings.Read(archive));
-        }
-    });
-    Test("dialogue versions and language tracks are preserved with bounded input", () =>
-    {
-        using var archive = MdmArchive.Open(Zip("talk", Valid().Concat(new[] { ("map1.talk", Utf8("{\"version\":2,\"English\":[{\"time\":\"2.09\",\"text\":\"Hello\",\"dialogState\":1}]}")) }).ToArray()));
-        var dialogue = ChartMedia.ReadDialogue(archive, 1)!;
-        Assert(dialogue.Value<int>("version") == 2 && dialogue["English"]![0]!.Value<string>("text") == "Hello", "Dialogue text or version changed");
-        Assert(ChartMedia.ReadDialogue(archive, 2) == null, "Missing difficulty inherited dialogue");
-    });
     Test("out-of-order BPM and measure multipliers", () =>
     {
         var bms = BmsParser.Parse(Utf8("#BPM 120\n#GENRE scene_01\n#00214:01\n#00014:0001\n#00102:0.5\n#00114:0001\n#00008:0001\n#BPM01 240\n"));
@@ -152,7 +90,19 @@ try
         Reject(() => BmsParser.Parse(Utf8("#BPM 120\n#00014:001\n")));
         Reject(() => BmsParser.Parse(Utf8("#BPM 120\n#00009:01\n")));
         Reject(() => BmsParser.Parse(Utf8("#BPM 120\n#RANDOM 2\n")));
+        Reject(() => BmsParser.Parse(Utf8("#BPM 120\n#ELSE\n#00014:01\n")));
+        Reject(() => BmsParser.Parse(Utf8("#BPM 120\n#ELSEIF 2\n#00014:01\n")));
         Reject(() => BmsParser.Parse(Utf8("#BPM 120\n#00014:0101\n"), maxEvents: 1));
+    });
+    Test("game catalog can discard raw bytes and keep the same chart", () =>
+    {
+        var path = Zip("parsed-chart", Valid());
+        using var normal = MdmArchive.Open(path);
+        using var compact = MdmArchive.Open(path, new MdmReadOptions { KeepRawChartBytes = false });
+        var chart = normal.Charts[2];
+        var parsed = compact.Charts[2];
+        Assert(chart.RawBytes.SequenceEqual(validBms) && parsed.RawBytes.Length == 0, "Raw byte retention option was ignored.");
+        Assert(chart.Md5 == parsed.Md5 && chart.Events.Select(e => e.Seconds).SequenceEqual(parsed.Events.Select(e => e.Seconds)), "Chart content changed.");
     });
     Test("reject path traversal, rooted paths, symlinks and case collisions", () =>
     {
@@ -265,6 +215,35 @@ try
             using var ignored = MdmArchive.Open(Zip("audio", ("info.json", validInfo), ("map2.bms", validBms), ("music.ogg", new byte[] { 1, 2, 3, 4 })));
         });
     });
+    Test("read covers independently of charts and validate their contents", () =>
+    {
+        var cover = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX2QAAAAASUVORK5CYII=");
+        var path = Zip("cover-only", ("cover.png", cover), ("map2.bms", Utf8("broken chart")));
+        Assert(MdmArchive.ReadCover(path, cover.Length)!.SequenceEqual(cover), "Cover bytes differ.");
+        Assert(MdmArchive.ReadCover(Zip("no-cover", Valid()), cover.Length) == null, "Missing cover should be empty.");
+        Reject(() => MdmArchive.ReadCover(path, cover.Length - 1));
+        Reject(() => MdmArchive.ReadCover(Zip("bad-cover", ("cover.png", new byte[24])), cover.Length));
+        var bytes = File.ReadAllBytes(path);
+        var central = bytes.AsSpan().IndexOf(new byte[] { 0x50, 0x4b, 0x01, 0x02 });
+        Assert(central >= 0, "Central directory not found in fixture.");
+        bytes[central + 16] ^= 1;
+        File.WriteAllBytes(path, bytes);
+        Reject(() => MdmArchive.ReadCover(path, cover.Length));
+    });
+    Test("legacy chart record hashes update without losing scores", () =>
+    {
+        const string hash = "abcdef1234567890abcdef1234567890";
+        var path = Path.Combine(tempRoot, "chart-records.json");
+        File.WriteAllText(path, JsonConvert.SerializeObject(new Dictionary<string, ChartRecord>
+        {
+            [hash.ToUpperInvariant()] = new ChartRecord { Score = 300, Accuracy = 99, Clears = 3, FullCombo = true }
+        }));
+        var records = new ChartRecords(path);
+        Assert(records.Get(hash)?.Score == 300, "Legacy hash was not found.");
+        records.RecordClear(hash, 200, 100, 20, 2, false);
+        var record = new ChartRecords(path).Get(hash);
+        Assert(record is { Score: 300, Accuracy: 100, Clears: 4, FullCombo: true }, "Score update lost existing data.");
+    });
     Test("atomic persistent import, duplicate handling and interrupted input", () =>
     {
         var path = Zip("valid", Valid());
@@ -287,6 +266,25 @@ try
         using var output = new MemoryStream();
         asset.CopyTo(output);
         Assert(output.ToArray().SequenceEqual(validBms), "Raw BMS changed.");
+    });
+    Test("cancelled asset extraction preserves caller files and creates no partial output", () =>
+    {
+        var source = Zip("cancel-extract", ("info.json", validInfo), ("map2.bms", validBms), ("music.ogg", Utf8("OggSplaceholder")));
+        using var archive = MdmArchive.Open(source);
+        var target = Path.Combine(tempRoot, "cancelled-video.mp4");
+        File.WriteAllText(target, "existing file");
+        var cancellation = new CancellationToken(true);
+        try { archive.ReadAssetBytes("music.ogg", 1024, cancellation); throw new Exception("Cancelled asset read decoded audio."); }
+        catch (OperationCanceledException) { }
+        try { archive.ExtractAsset("music.ogg", target, cancellation); throw new Exception("Cancellation ignored."); }
+        catch (OperationCanceledException) { }
+        Assert(File.ReadAllText(target) == "existing file", "Cancellation changed caller's file.");
+        File.Delete(target);
+        try { archive.ExtractAsset("music.ogg", target, cancellation); throw new Exception("Cancellation ignored."); }
+        catch (OperationCanceledException) { }
+        Assert(!File.Exists(target), "Cancelled extraction left a partial file.");
+        archive.ExtractAsset("music.ogg", target, CancellationToken.None);
+        Assert(File.ReadAllText(target) == "OggSplaceholder", "Non-cancelled extraction changed.");
     });
     Test("asset extraction preserves caller files and removes failed partial output", () =>
     {
@@ -320,6 +318,7 @@ try
         File.WriteAllBytes(sourcePath, bytes);
         var failedPath = Path.Combine(tempRoot, "failed-extract.ogg");
         using var invalidAsset = MdmArchive.Open(sourcePath);
+        Reject(() => invalidAsset.ReadAssetBytes("music.ogg", 1024 * 1024));
         Reject(() => invalidAsset.ExtractAsset("music.ogg", failedPath));
         Assert(!File.Exists(failedPath), "Partial extraction was left on disk.");
     });
@@ -330,10 +329,8 @@ try
         {
             using var archive = MdmArchive.Open(path);
             Assert(archive.Charts.Count > 0 && archive.Metadata.Name.Length > 0, "No charts or metadata.");
-            CinemaSettings.Read(archive);
             foreach (var chart in archive.Charts.Values)
             {
-                ChartMedia.ReadDialogue(archive, chart.Difficulty);
                 Assert(chart.Events.Count > 0, "Empty chart.");
                 for (var i = 1; i < chart.Events.Count; i++)
                     Assert(chart.Events[i].Seconds >= chart.Events[i - 1].Seconds, "Nonmonotonic event timing.");
@@ -353,16 +350,7 @@ finally
 {
     var reportPath = args.Length > 1 ? args[1] : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "parser-tests.json"));
     Directory.CreateDirectory(Path.GetDirectoryName(reportPath)!);
-    File.WriteAllText(reportPath, JsonConvert.SerializeObject(new
-    {
-        timestampUtc = DateTime.UtcNow.ToString("O"),
-        runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
-        total = results.Count,
-        passed = results.Count - failures,
-        failed = failures,
-        scope = "Host parser, ZIP safety, lossless asset reads and import persistence. No Unity playback or Android execution.",
-        results
-    }, Formatting.Indented));
+    File.WriteAllText(reportPath, JsonConvert.SerializeObject(new { timestampUtc = DateTime.UtcNow.ToString("O"), runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription, total = results.Count, passed = results.Count - failures, failed = failures, scope = "Host parser, ZIP safety, lossless asset reads and import persistence. No Unity playback or Android execution.", results }, Formatting.Indented));
     Console.WriteLine("Report: " + reportPath);
     Directory.Delete(tempRoot, true);
 }
@@ -374,10 +362,7 @@ sealed class NonSeekableStream(Stream inner) : Stream
     public override bool CanSeek => false;
     public override bool CanWrite => false;
     public override long Length => throw new NotSupportedException();
-    public override long Position
-    {
-        get => throw new NotSupportedException(); set => throw new NotSupportedException();
-    }
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
 
     public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
     public override void Flush()

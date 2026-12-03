@@ -22,7 +22,8 @@ internal static class StageAdapter
                 Bpm = (float)chart.BaseBpm,
                 Player = header.TryGetValue("PLAYER", out var player) && int.TryParse(player, out var speed) ? speed : 1
             },
-            Notes = chart.Events.Select(e => new RawNote((float)e.Seconds, e.Value, e.Channel)).OrderBy(e => e.Time).ThenBy(e => e.Tone == "15" ? 0 : 1).ToList()
+            Notes = chart.Events.Select(e => new RawNote((float)e.Seconds, e.Value, e.Channel)).OrderBy(e => e.Time).ThenBy(e => e.Tone == "15" ? 0 : 1).ToList(),
+            Md5 = chart.Md5
         };
         var stage = BmsLoader.TransmuteData(bms);
         stage.mapName = bms.Info.Name;
@@ -33,8 +34,8 @@ internal static class StageAdapter
         stage.md5 = chart.Md5;
         stage.sceneEvents = SceneEvents(chart);
         stage.name = album.Metadata.Name;
-        CustomDialogue.Load(album, difficulty, stage);
         GlobalDataBase.dbStageInfo.SetStageInfo(stage);
+        Mod.Log.Msg($"CA_STAGE_READY uid={album.Uid} difficulty={difficulty} objects={stage.musicDatas.Count}");
         return stage;
     }
 

@@ -262,6 +262,7 @@ public class Bms
     };
     public BmsInfo Info { get; set; }
     public List<RawNote> Notes { get; set; }
+    public string Md5 { get; set; }
     public Dictionary<string, NoteConfigData> NoteData { get; set; }
     public float Bpm => Info.Bpm;
 

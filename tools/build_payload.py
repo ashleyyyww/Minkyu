@@ -39,15 +39,21 @@ support = patch(
     root / "src/LoaderFixes/bin/Release/net8.0/LoaderFixes.dll",
 )
 managed = patch("--offline-assembly", loader / "MelonLoader/net8/MelonLoader.dll")
+managed = patch("--bundled-bindings", managed)
 managed = patch(
     "--fix-android-first-run",
     managed,
     root / "src/LoaderFixes.Android/bin/Release/net8.0/LoaderFixes.Android.dll",
 )
-files = {}
-files["assets/minkyu-bootstrap.dex"] = (root / "build/bootstrap/dex/classes.dex").read_bytes()
+files = {
+    "assets/minkyu/bindings-637.zip": (root / "dependencies/bindings-637.zip").read_bytes(),
+    "assets/minkyu/icon.png": (root / "src/Minkyu.Android/Resources/mipmap-xxxhdpi/appicon_foreground.png").read_bytes(),
+    "classes5.dex": (root / "build/loading-overlay/classes.dex").read_bytes(),
+}
 with zipfile.ZipFile(root / "dependencies/melon_data.zip") as source:
     for entry in source.infolist():
+        if entry.filename.startswith("MelonLoader/Dependencies/Il2CppAssemblyGenerator/"):
+            continue  # Exact-build bindings replace the runtime generator entirely.
         if entry.is_dir() or entry.filename.lower().endswith((".pdb", ".mdb")):
             continue
         if entry.filename.startswith("native/"):
@@ -63,10 +69,7 @@ files["assets/MelonLoader/Dependencies/SupportModules/Il2Cpp.dll"] = (
     support.read_bytes()
 )
 files["lib/arm64-v8a/libunity.so"] = (root / "dependencies/libunity.so").read_bytes()
-files[
-    "assets/copyToBase/MelonLoader/Dependencies/Il2CppAssemblyGenerator/UnityDependencies_2019.4.41.zip"
-] = (root / "dependencies/UnityDependencies_2019.4.41.zip").read_bytes()
-for name in ["CustomAlbums.Android", "Minkyu.Mods.Android"]:
+for name in ["CustomAlbums.Android", "Minkyu.LocalUnlock", "Minkyu.Mods.Android"]:
     files["assets/copyToBase/Mods/" + name + ".dll"] = (
         root / "src" / name / "bin/Release/net8.0" / (name + ".dll")
     ).read_bytes()
@@ -91,6 +94,10 @@ files["assets/lemon_patch_date.txt"] = (
     .replace("+00:00", "Z")
     .encode()
 )
+files["assets/minkyu/runtime-files.tsv"] = "".join(
+    name.removeprefix("assets/") + "\t" + str(len(data)) + "\t" + hashlib.sha256(data).hexdigest() + "\n"
+    for name, data in sorted(files.items()) if name.startswith("assets/MelonLoader/")
+).encode("utf-8")
 records = []
 with zipfile.ZipFile(
     out / "loader-payload.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=6
@@ -109,9 +116,9 @@ with zipfile.ZipFile(
 manifest = {
     "source": {
         "package": "com.prpr.musedash",
-        "versionCode": 626,
-        "libil2cppSha256": "e9713ee0a96778e0e24243b7bfac67302bf351ae6e246f5d821e58c41759e2f3",
-        "globalMetadataSha256": "fa49bf33f529c28d159e16c29bbf2daeef3585dc533e0b4628dd9b9f62a251fd",
+        "versionCode": 637,
+        "libil2cppSha256": "745f9bb6cc1337555d1c90b07af797469aa0cd23a63a182f90f6d5a4aaa9079f",
+        "globalMetadataSha256": "11927e0e546f7dbe35609d5eee0809e72ebd7054bf6b7de2caf88dab978b6673",
     },
     "files": records,
 }
